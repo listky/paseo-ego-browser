@@ -1,0 +1,10 @@
+node_modules/
+.research/
+.test-paseo/
+.test-artifacts/
+vendor/
+server/generated/
+runtime/ego/snapshot.mjs
+package-lock.json
+文档.md
+参考-官方应用路线与首次迁移审查.md

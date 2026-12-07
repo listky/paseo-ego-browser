@@ -1,0 +1,19 @@
+paseo-ego-browser
+
+Original project code is licensed under the MIT License in LICENSE.
+The following incorporated portions retain their original licenses:
+
+ego-lite Linux semantic snapshot (runtime/ego/snapshot.mjs)
+Copyright (c) 2026 CitroLabs
+Copyright (c) 2026 CitroLabs (ego-lite) and contributors
+MIT License; see THIRD_PARTY_NOTICES.md and the embedded runtime/LICENSE.
+
+Paseo CLI plugin registration scaffold (adapted portions of index.client.tsx)
+Copyright (c) 2025-present Mohamed Boudra
+Apache License, Version 2.0; see LICENSES/Paseo-Apache-2.0.txt.
+The generated greeting registration was modified to register this project's
+browser screen, sidebar entry, agent panel and settings. The project's
+package.json and tsconfig.json also started from the CLI-generated configuration.
+No Paseo SDK implementation is vendored in this repository or npm package.
+
+See THIRD_PARTY_NOTICES.md for pinned source locations and scope.

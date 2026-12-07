@@ -1,0 +1,9 @@
+{
+  "id": "paseo-ego-browser",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.19.2"
+  },
+  "name": "Ego browser",
+  "description": "Browser tools with per-agent tabs and manual handoff for Paseo"
+}

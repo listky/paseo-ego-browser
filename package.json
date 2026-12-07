@@ -1,0 +1,62 @@
+{
+  "name": "paseo-ego-browser",
+  "version": "0.1.0",
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.client.ts",
+    "index.client.tsx",
+    "index.server.ts",
+    "index.server.tsx",
+    "client/",
+    "server/",
+    "shared/",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md",
+    "!server/**/*.test.ts",
+    "!shared/**/*.test.ts",
+    "docs/",
+    "NOTICE",
+    "LICENSES/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test index.server.test.ts server/*.test.ts shared/*.test.ts",
+    "test:runtime": "node --test runtime/*.test.mjs",
+    "build:runtime": "node scripts/build-runtime.mjs",
+    "check": "npm run typecheck && npm run format:check && node scripts/build-runtime.mjs --check && npm test && npm run test:runtime",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:integration": "node scripts/test-integration.mjs",
+    "test:package": "node scripts/test-package.mjs"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.19.2",
+    "@getpaseo/plugin": "0.19.2",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.19.0",
+    "@types/react": "~19.2.0",
+    "prettier": "^3.7.4",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  },
+  "description": "Scoped browser tools for Paseo agents, powered by an embedded ego-lite runtime",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "url": "git+https://github.com/listky/paseo-ego-browser.git",
+    "type": "git"
+  },
+  "homepage": "https://github.com/listky/paseo-ego-browser#readme",
+  "bugs": {
+    "url": "https://github.com/listky/paseo-ego-browser/issues"
+  }
+}
