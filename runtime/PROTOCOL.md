@@ -33,6 +33,10 @@ incomplete launch. No existing live endpoint is adopted without matching
 recorded identity and profile evidence. After grant, cancellation and parent
 EOF do not interrupt bootstrap; its own timeout still applies.
 
+Before a fresh launch, bootstrap can remove a stale `DevToolsActivePort` file
+if the recorded browser has exited, the old endpoint no longer responds, and
+the file still exactly matches that browser. The launch lock covers this check.
+
 `worker.mjs` payload:
 
 ```text

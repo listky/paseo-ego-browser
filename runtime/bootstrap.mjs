@@ -119,12 +119,16 @@ async function activeEndpoint(profileDir, signal, diagnostics) {
   let lines;
   diagnostics.endpoint = "reading";
   diagnostics.busyReads = 0;
+  diagnostics.endpointContents = undefined;
   while (true) {
     signal.throwIfAborted();
     try {
-      lines = (await readFile(join(profileDir, "DevToolsActivePort"), "utf8"))
-        .trim()
-        .split(/\r?\n/);
+      const contents = await readFile(
+        join(profileDir, "DevToolsActivePort"),
+        "utf8",
+      );
+      diagnostics.endpointContents = contents;
+      lines = contents.trim().split(/\r?\n/);
       diagnostics.endpoint = "readable";
       break;
     } catch (error) {
@@ -172,6 +176,44 @@ async function activeEndpoint(profileDir, signal, diagnostics) {
     diagnostics.endpoint = "version unavailable";
     return null;
   }
+}
+
+async function clearStoppedEndpoint(profileDir, old, control, diagnostics) {
+  // Only a port file belonging to the recorded, stopped browser can be
+  // removed. An unrecognized endpoint remains untouched, even if unreachable.
+  if (
+    !old ||
+    old.pid <= 0 ||
+    !old.wsUrl ||
+    !old.browserId ||
+    !diagnostics.endpointContents
+  )
+    return;
+  const endpoint = validateEndpoint(old.wsUrl, old.browserId);
+  const [port, browserPath] = diagnostics.endpointContents
+    .trim()
+    .split(/\r?\n/);
+  if (port !== endpoint.port || browserPath !== endpoint.pathname) return;
+  const portPath = join(profileDir, "DevToolsActivePort");
+  let current;
+  try {
+    current = await readFile(portPath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  control.assert();
+  if (current !== diagnostics.endpointContents || alive(old.pid))
+    fail(
+      "BROWSER_IDENTITY_UNKNOWN",
+      "The stopped browser endpoint changed during launch preparation.",
+    );
+  // The launch lock is held, the old process is dead, and preflight has
+  // confirmed this exact old endpoint is unavailable. A fresh browser must
+  // publish its own endpoint instead of inheriting the previous generation.
+  await unlink(portPath).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
 }
 
 async function verifyIdentity(
@@ -326,6 +368,8 @@ export async function bootstrap(payload, control) {
       );
     diagnostics.phase = "finding the browser executable";
     const executable = await discoverBrowser(payload.browserExecutable);
+    diagnostics.phase = "clearing the stopped browser endpoint";
+    await clearStoppedEndpoint(profileDir, old, control, diagnostics);
     const generation = randomUUID();
     const startedAt = new Date().toISOString();
     diagnostics.phase = "launching the browser process";

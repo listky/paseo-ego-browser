@@ -1,10 +1,10 @@
 # License audit for version 0.1.0
 
-Version 0.1.1 addendum: dependency versions and vendored sources are unchanged.
+Version 0.1.2 addendum. Dependency versions and vendored sources are unchanged.
 The update adds original navigation/observation logic, regression tests and
 documented modifications to the existing MIT snapshot renderer. Attribution and
 license files remain included; the distribution's runtime-patch link now points
-to the v0.1.1 tag. The original audit below retains its historical scope.
+to the v0.1.2 tag. The original audit below retains its historical scope.
 
 Checked on 2026-12-07 against pinned upstream sources, the local implementation,
 the lockfile, the decoded runtime archive and the actual npm distribution.

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
 import fileSystem from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -260,5 +261,183 @@ for (const code of ["EACCES", "EPERM"]) {
       (error) => error === permissionError,
     );
     assert.equal(attempts, 1);
+  });
+}
+
+test("a stopped browser's stale port file does not prevent publishing a new endpoint", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-ego-stale-port-test-"));
+  const profileDir = join(root, "profile");
+  const portPath = join(profileDir, "DevToolsActivePort");
+  await mkdir(profileDir);
+  const exited = spawnSync(process.execPath, ["-e", ""], { windowsHide: true });
+  assert.equal(exited.status, 0);
+  const old = {
+    pid: exited.pid,
+    profileDir,
+    executable: process.execPath,
+    generation: "old-generation",
+    wsUrl: "ws://127.0.0.1:57087/devtools/browser/old-browser",
+    browserId: "old-browser",
+  };
+  await writeFile(join(root, "browser.json"), JSON.stringify(old));
+  await writeFile(portPath, "57087\n/devtools/browser/old-browser");
+  const control = new Control();
+  const reason = new RuntimeError(
+    "OPERATION_TIMEOUT",
+    "Startup deadline reached.",
+  );
+  let timer;
+  const mockedSpawn = t.mock.method(childProcess, "spawn", () => {
+    const child = new EventEmitter();
+    child.pid = process.pid;
+    child.unref = () => {};
+    setImmediate(() => {
+      // Model a browser unable to replace the previous generation's port file.
+      // The new endpoint becomes available only with a clean launch handoff.
+      try {
+        writeFileSync(portPath, "57088\n/devtools/browser/new-browser", {
+          flag: "wx",
+        });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+      child.emit("spawn");
+      timer = setTimeout(() => control.revoke(reason), 200);
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (String(url) === "http://127.0.0.1:57087/json/version")
+      throw new TypeError("Old browser is stopped");
+    assert.equal(String(url), "http://127.0.0.1:57088/json/version");
+    return new Response(
+      JSON.stringify({
+        webSocketDebuggerUrl:
+          "ws://127.0.0.1:57088/devtools/browser/new-browser",
+        Browser: "Test Chrome",
+      }),
+    );
+  });
+  class BrowserSocket extends EventTarget {
+    readyState = 1;
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+    send(value) {
+      const message = JSON.parse(value);
+      assert.equal(message.method, "Browser.getBrowserCommandLine");
+      queueMicrotask(() =>
+        this.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              id: message.id,
+              result: { arguments: [`--user-data-dir=${profileDir}`] },
+            }),
+          }),
+        ),
+      );
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  t.mock.method(globalThis, "WebSocket", function () {
+    return new BrowserSocket();
+  });
+  try {
+    const result = await bootstrap(
+      { dataRoot: root, browserExecutable: process.execPath },
+      control,
+    );
+    assert.equal(result.browserId, "new-browser");
+    assert.notEqual(result.generation, old.generation);
+    assert.equal(control.actionState, "completed");
+    assert.equal(
+      JSON.parse(await readFile(join(root, "browser.json"), "utf8")).browserId,
+      "new-browser",
+    );
+    assert.equal(
+      await readFile(portPath, "utf8"),
+      "57088\n/devtools/browser/new-browser",
+    );
+  } finally {
+    clearTimeout(timer);
+    mockedSpawn.mock.restore();
+    syncBuiltinESMExports();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const scenario of ["unknown", "live", "replaced"]) {
+  test(`stale cleanup preserves a ${scenario} endpoint file`, async (t) => {
+    const root = await mkdtemp(
+      join(tmpdir(), "paseo-ego-protected-port-test-"),
+    );
+    const profileDir = join(root, "profile");
+    const portPath = join(profileDir, "DevToolsActivePort");
+    await mkdir(profileDir);
+    const exited = spawnSync(process.execPath, ["-e", ""], {
+      windowsHide: true,
+    });
+    assert.equal(exited.status, 0);
+    await writeFile(
+      join(root, "browser.json"),
+      JSON.stringify({
+        pid: exited.pid,
+        profileDir,
+        executable: process.execPath,
+        generation: "old-generation",
+        wsUrl: "ws://127.0.0.1:57087/devtools/browser/old-browser",
+        browserId: "old-browser",
+      }),
+    );
+    const oldContents = "57087\n/devtools/browser/old-browser";
+    const unknownContents = "57089\n/devtools/browser/unknown-browser";
+    await writeFile(
+      portPath,
+      scenario === "unknown" ? unknownContents : oldContents,
+    );
+    t.mock.method(globalThis, "fetch", async () => {
+      if (scenario === "live")
+        return new Response(
+          JSON.stringify({
+            webSocketDebuggerUrl:
+              "ws://127.0.0.1:57087/devtools/browser/old-browser",
+          }),
+        );
+      if (scenario === "replaced") await writeFile(portPath, unknownContents);
+      throw new TypeError("Endpoint unavailable");
+    });
+    const stopLaunch = new Error("Test stops before an actual browser launch");
+    const mockedSpawn = t.mock.method(childProcess, "spawn", () => {
+      throw stopLaunch;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        bootstrap(
+          { dataRoot: root, browserExecutable: process.execPath },
+          new Control(),
+        ),
+        (error) =>
+          scenario === "unknown"
+            ? error === stopLaunch
+            : error.code === "BROWSER_IDENTITY_UNKNOWN",
+      );
+      assert.equal(
+        await readFile(portPath, "utf8"),
+        scenario === "live" ? oldContents : unknownContents,
+      );
+      assert.equal(
+        mockedSpawn.mock.callCount(),
+        scenario === "unknown" ? 1 : 0,
+      );
+    } finally {
+      mockedSpawn.mock.restore();
+      syncBuiltinESMExports();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 }

@@ -563,7 +563,19 @@ test(
       await suite.test(
         "browser restart invalidates old pages instead of adopting by URL",
         async () => {
+          const previous = JSON.parse(
+            await readFile(path.join(root, "browser.json"), "utf8"),
+          );
           await closeTestBrowser(root);
+          const previousEndpoint = new URL(previous.wsUrl);
+          const endpointFile = path.join(root, "profile", "DevToolsActivePort");
+          // A stopped browser can leave its old endpoint file behind. Always
+          // exercise this restart path, including on Chrome builds that remove
+          // the file during shutdown.
+          await writeFile(
+            endpointFile,
+            `${previousEndpoint.port}\n${previousEndpoint.pathname}`,
+          );
           const result = await controller.execute("agent-a", "snapshot", {
             pageId: a.pageId,
           });
@@ -573,6 +585,17 @@ test(
             result.error?.code,
             "SESSION_LOST",
             JSON.stringify(result),
+          );
+          const restarted = JSON.parse(
+            await readFile(path.join(root, "browser.json"), "utf8"),
+          );
+          assert.notEqual(restarted.browserId, previous.browserId);
+          assert.notEqual(restarted.generation, previous.generation);
+          const restartedEndpoint = new URL(restarted.wsUrl);
+          assert.equal(
+            (await readFile(endpointFile, "utf8")).trim(),
+            `${restartedEndpoint.port}\n${restartedEndpoint.pathname}`,
+            "A restarted browser must publish its own endpoint, not reuse the stale file.",
           );
           const replacement = succeeded(
             await controller.execute("agent-a", "new_tab", {}),

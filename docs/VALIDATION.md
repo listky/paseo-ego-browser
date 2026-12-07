@@ -34,7 +34,7 @@ Date: 2026-12-07. This records observed results, not a promise that every websit
 8. Plugin controller reload preserves the browser and page ownership while expiring snapshots.
 9. Closing the last page leaves an empty space; an empty paused space can be explicitly resumed without creating a page.
 10. A lost creation response is recovered only from its recorded nonce; an unmanaged tab is not adopted.
-11. Browser restart invalidates old pages instead of matching by URL.
+11. Restart with a stale debugging port file publishes a new endpoint and invalidates old pages.
 12. A stopped Chrome instance can be changed explicitly to Edge.
 13. Canceling cold startup leaves an idle browser without navigating the canceled URL.
 14. EOF before a bootstrap grant creates no browser.
@@ -66,7 +66,7 @@ The actual local Paseo Web UI was also checked against a separate test daemon. T
 
 No real model/provider session was run. Hook routing, schema contracts and actual daemon installation passed, but Codex/Claude/ACP tool delivery must be exercised in the user's chosen provider before advertising those combinations as verified. Provider-internal subagents without distinct Paseo identities share the parent's space.
 
-The full browser suite has not been run on macOS/Linux, and Edge received only a smoke test. Cross-frame interaction, visual model input and file transfers are intentionally outside version 0.1.1.
+The full browser suite has not been run on macOS/Linux, and Edge received only a smoke test. Cross-frame interaction, visual model input and file transfers are intentionally outside version 0.1.2.
 
 Agent panel buttons and multiple-page lists are covered by their contracts and controller integration, but were not exercised in a live model session. Native iOS/Android rendering and light-theme appearance were not visually checked.
 

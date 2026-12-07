@@ -23,7 +23,7 @@ paseo plugin ls
 Windows 示例路径为 `E:/dev/paseo-ego-browser`。仓库发布后也可安装 Git 来源：
 
 ```sh
-paseo plugin install github:listky/paseo-ego-browser --ref v0.1.1
+paseo plugin install github:listky/paseo-ego-browser --ref v0.1.2
 ```
 
 项目不要求安装时下载浏览器，不使用 `postinstall`。运行时资产已嵌入服务端源码，安装包不依赖原始工作目录。
