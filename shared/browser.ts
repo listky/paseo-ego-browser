@@ -39,6 +39,26 @@ export const LocatorSchema = z.discriminatedUnion("kind", [
 ]);
 export type Locator = z.output<typeof LocatorSchema>;
 
+export const WaitConditionSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("element"),
+    locator: LocatorSchema,
+    state: z.enum(["attached", "detached", "visible", "hidden"]),
+  }),
+  z.strictObject({
+    kind: z.literal("url"),
+    value: z.string().min(1).max(8192),
+    match: z.enum(["exact", "contains"]).default("exact"),
+  }),
+]);
+
+export const SnapshotScopeSchema = z.enum([
+  "full_page",
+  "main",
+  "viewport",
+  "region",
+]);
+
 const elementTarget = {
   pageId,
   snapshotId: IdSchema,
@@ -52,9 +72,44 @@ export const OperationSchemas = {
     waitUntil: z.enum(["load", "domcontentloaded"]).optional(),
     timeoutMs,
   }),
-  snapshot: z.strictObject({ pageId, timeoutMs }),
+  snapshot: z
+    .strictObject({
+      pageId,
+      timeoutMs,
+      scope: SnapshotScopeSchema.optional(),
+      snapshotId: IdSchema.optional(),
+      locator: LocatorSchema.optional(),
+    })
+    .superRefine((value, context) => {
+      if (value.scope === "region") {
+        if (!value.snapshotId || !value.locator)
+          context.addIssue({
+            code: "custom",
+            message:
+              "Region snapshots require snapshotId and an observed locator.",
+          });
+      } else if (value.snapshotId || value.locator) {
+        context.addIssue({
+          code: "custom",
+          message: "snapshotId and locator are only used with scope: region.",
+        });
+      }
+    }),
   page_info: z.strictObject({ pageId, timeoutMs }),
-  click: z.strictObject(elementTarget),
+  click: z
+    .strictObject({
+      ...elementTarget,
+      waitFor: WaitConditionSchema.optional(),
+      waitTimeoutMs: timeoutMs,
+    })
+    .superRefine((value, context) => {
+      if (value.waitTimeoutMs !== undefined && !value.waitFor)
+        context.addIssue({
+          code: "custom",
+          path: ["waitTimeoutMs"],
+          message: "waitTimeoutMs requires a waitFor condition.",
+        });
+    }),
   fill: z.strictObject({ ...elementTarget, text: z.string().max(100_000) }),
   press: z.strictObject({
     ...elementTarget,
@@ -92,18 +147,7 @@ export const OperationSchemas = {
       pageId,
       snapshotId: IdSchema.optional(),
       timeoutMs,
-      condition: z.discriminatedUnion("kind", [
-        z.strictObject({
-          kind: z.literal("element"),
-          locator: LocatorSchema,
-          state: z.enum(["attached", "detached", "visible", "hidden"]),
-        }),
-        z.strictObject({
-          kind: z.literal("url"),
-          value: z.string().min(1).max(8192),
-          match: z.enum(["exact", "contains"]).default("exact"),
-        }),
-      ]),
+      condition: WaitConditionSchema,
     })
     .superRefine((value, context) => {
       if (value.condition.kind === "element" && !value.snapshotId) {
@@ -116,7 +160,20 @@ export const OperationSchemas = {
       }
     }),
   tabs: z.strictObject({}),
-  new_tab: z.strictObject({ url: HttpUrlSchema.optional(), timeoutMs }),
+  new_tab: z
+    .strictObject({
+      url: HttpUrlSchema.optional(),
+      waitUntil: z.enum(["load", "domcontentloaded"]).optional(),
+      timeoutMs,
+    })
+    .superRefine((value, context) => {
+      if (value.waitUntil && !value.url)
+        context.addIssue({
+          code: "custom",
+          path: ["waitUntil"],
+          message: "waitUntil requires a URL to navigate to.",
+        });
+    }),
   close_tab: z.strictObject({ pageId: IdSchema, timeoutMs }),
 } as const;
 

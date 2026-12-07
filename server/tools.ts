@@ -34,21 +34,25 @@ export interface ControllerLike {
 
 export const browserInstructions =
   "Use ego_* for this plugin's browser. Start with ego_status and a fresh ego_snapshot. " +
-  "Use only pageId, snapshotId and structured locators returned by these tools; copy locator objects exactly. " +
+  "Use only pageId, snapshotId and action/region locators returned by these tools; copy unique locator objects exactly from the text or candidates. " +
+  "For a click's read-only waitFor condition, a new target is allowed; it does not authorize actions on that target. " +
+  "Use snapshot scope main, viewport or an observed region to focus content; check truncation metadata. " +
   "Pages belong to this Paseo agent. Login state is shared across agents using the plugin profile. " +
   "Before a person operates the browser call ego_handoff and wait until it reports paused. " +
   "Call ego_resume only after the user explicitly asks to continue; choose pageId when several pages exist. " +
-  "If actionState is unknown, observe before deciding whether to retry; never blindly repeat a submission.";
+  "If actionState is unknown, observe before deciding whether to retry; never blindly repeat a submission. " +
+  "WAIT_TIMEOUT with actionState completed means the click happened: observe again, never repeat the click to repair the wait. " +
+  "Navigation defaults to domcontentloaded; dynamic content may still need observation or a condition. For NAVIGATION_TIMEOUT, inspect the returned snapshot and committed status before any further action; never blindly replay navigation or tab creation.";
 
 const descriptions: Record<BrowserOperation, string> = {
   navigate:
-    "Navigate this agent's selected browser page to an HTTP(S) URL. Creates the first owned page when appropriate. Returns page identity and observation; never navigates another agent's page.",
+    "Navigate this agent's selected browser page to an HTTP(S) URL. Defaults to domcontentloaded so delayed images do not block reading; use waitUntil load only when full loading is required. Returns page identity, navigation status and observation. NAVIGATION_TIMEOUT can retain a committed navigation and snapshot; observe instead of replaying. Creates the first owned page when appropriate.",
   snapshot:
-    "Observe this agent's page. Returns snapshotId and structured locator candidates. Copy a candidate exactly into subsequent actions. Old snapshots expire after navigation, actions or handoff; no bare ref selectors are supported.",
+    "Observe this agent's page, optionally scoped to main, viewport, or region. Region requires a fresh snapshotId and exact observed locator. Returns structured locators beside content with matchCount/unique, plus candidates and explicit truncation. Copy a unique candidate exactly into actions. Old snapshots expire after navigation, actions or handoff; no bare refs.",
   page_info:
     "Read this agent's selected page URL, title and identity without changing it.",
   click:
-    "Click one uniquely matched element from a fresh ego_snapshot. Supply its snapshotId and exact structured locator candidate. Observe an unknown result before retrying; a click may already have happened.",
+    "Click one uniquely matched element from a fresh ego_snapshot using its snapshotId and exact locator. Optional waitFor waits for an element state or URL after the click; its read-only target may be new. waitTimeoutMs defaults to 5000, bounded by the whole timeoutMs budget. WAIT_TIMEOUT with actionState completed means the click happened; do not repeat it. Observe an unknown result before retrying.",
   fill: "Fill one input identified by a fresh snapshotId and exact locator candidate. Text is not echoed in the result. Use only values authorized by the user's task.",
   wait: "Wait for an exact/containing URL or an element state on this agent's page. An element condition requires snapshotId and its observed locator. Does not silently select a different target.",
   press:
@@ -59,7 +63,7 @@ const descriptions: Record<BrowserOperation, string> = {
     "Scroll an observed region by bounded pixel deltas. Supply its fresh snapshotId and exact locator candidate so scrolling targets the intended region. A new observation is required for the next action.",
   tabs: "List only this agent's managed pages and their pageIds. Does not claim, close or switch other pages.",
   new_tab:
-    "Create a new page owned by this agent, optionally navigating it to an HTTP(S) URL. Use only when a separate page is needed. Do not blindly retry an unknown creation result.",
+    "Create a new page owned by this agent, optionally navigating it to an HTTP(S) URL. Navigation defaults to domcontentloaded; explicit waitUntil load waits for full loading. A navigation timeout may still return the created page and snapshot. Use only when a separate page is needed; never blindly retry creation.",
   close_tab:
     "Close the explicitly specified pageId owned by this agent. Use only when the user requested closing it or completing the task calls for closing that agent-created page.",
 };
@@ -190,9 +194,10 @@ export function toAgentResult(result: BrowserResult): AgentToolResult {
         "unknown",
       );
   return {
-    text: value.ok
-      ? JSON.stringify(value)
-      : `${value.error?.code}: ${value.error?.message}${value.error?.nextStep ? ` ${value.error.nextStep}` : ""}\nAction state: ${value.actionState}.`,
+    text:
+      value.ok || value.data
+        ? JSON.stringify(value)
+        : `${value.error?.code}: ${value.error?.message}${value.error?.nextStep ? ` ${value.error.nextStep}` : ""}\nAction state: ${value.actionState}.`,
     structuredContent: value,
     isError: !value.ok,
   };

@@ -1,14 +1,15 @@
 import { connectBrowser, documentIdentity, assertDocument } from "./cdp.mjs";
 import { fail, RuntimeError, boundedInteger, publicError } from "./errors.mjs";
-import { createSnapshotApi } from "./ego/snapshot.mjs";
+import { snapshotPage } from "./observation.mjs";
+import { navigatePage } from "./navigation.mjs";
 import {
   validateLocator,
-  domCandidatesExpression,
   checkEvaluation,
   resolveLocator,
   callOnNode,
   pointForNode,
 } from "./locators.mjs";
+export { snapshotPage } from "./observation.mjs";
 
 const pageOperations = new Set([
   "snapshot",
@@ -39,25 +40,6 @@ const keys = {
   Space: ["Space", 32, " "],
 };
 
-function validHttpUrl(value) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    fail("INVALID_INPUT", "Navigation requires an HTTP(S) URL.");
-  }
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password
-  )
-    fail(
-      "INVALID_INPUT",
-      "Navigation requires HTTP(S) without embedded credentials.",
-    );
-  return url.href;
-}
-
 async function delay(control, milliseconds = 50) {
   control.assert();
   await new Promise((resolve, reject) => {
@@ -71,96 +53,6 @@ async function delay(control, milliseconds = 50) {
     };
     control.abort.signal.addEventListener("abort", aborted, { once: true });
   });
-}
-
-export async function snapshotPage(cdp, limit = 24_000) {
-  const document = await documentIdentity(cdp);
-  const session = await cdp.fixedSession();
-  const info = checkEvaluation(
-    await cdp.call(
-      "Runtime.evaluate",
-      {
-        expression: "({url:location.href,title:document.title})",
-        returnByValue: true,
-      },
-      session,
-    ),
-  ).result.value;
-  const rendered = await createSnapshotApi(cdp, {
-    listTabs: async () => ({ tabs: [] }),
-  }).snapshot({ includeStableLocator: false, includeActionMarks: false });
-  const text = rendered.content.replace(/\s*ref=\d+/g, "");
-  const candidates =
-    checkEvaluation(
-      await cdp.call(
-        "Runtime.evaluate",
-        { expression: domCandidatesExpression(), returnByValue: true },
-        session,
-      ),
-    ).result.value || [];
-  const { nodes = [] } = await cdp.call(
-    "Accessibility.getFullAXTree",
-    { frameId: document.frameId },
-    session,
-  );
-  const topNodeIds = new Set(rendered.topBackendNodeIds || []);
-  const roleMatches = new Map();
-  const roles = new Set([
-    "button",
-    "link",
-    "textbox",
-    "checkbox",
-    "radio",
-    "combobox",
-    "tab",
-    "menuitem",
-    "searchbox",
-    "switch",
-    "slider",
-    "spinbutton",
-  ]);
-  for (const node of nodes) {
-    if (
-      node.ignored ||
-      !roles.has(node.role?.value) ||
-      !node.name?.value ||
-      node.name.value.length > 16_384 ||
-      !topNodeIds.has(node.backendDOMNodeId)
-    )
-      continue;
-    const locator = {
-      kind: "role",
-      role: node.role.value,
-      name: node.name.value,
-    };
-    const key = JSON.stringify(locator);
-    const entry = roleMatches.get(key);
-    if (entry) entry.count++;
-    else roleMatches.set(key, { count: 1, locator });
-  }
-  for (const { count, locator } of roleMatches.values())
-    if (count === 1 && candidates.length < 150)
-      candidates.push({
-        locator,
-        description: `${locator.role}: ${locator.name}`.slice(0, 200),
-      });
-  await assertDocument(cdp, document);
-  let budget = 200_000;
-  const boundedCandidates = [];
-  for (const candidate of candidates) {
-    const size = JSON.stringify(candidate).length;
-    if (size > budget) continue;
-    boundedCandidates.push(candidate);
-    budget -= size;
-  }
-  return {
-    ...info,
-    document,
-    text: text.slice(0, limit),
-    candidates: boundedCandidates,
-    truncated:
-      text.length > limit || boundedCandidates.length !== candidates.length,
-  };
 }
 
 export async function executeOperation(payload, control) {
@@ -264,61 +156,40 @@ export async function executeOperation(payload, control) {
       ).result.value;
       return { ...value, document: await documentIdentity(cdp) };
     }
+    let wait;
+    let navigation;
     if (type === "navigate") {
-      const url = validHttpUrl(operation.url);
-      const eventName =
-        operation.waitUntil === "domcontentloaded"
-          ? "DOMContentLoaded"
-          : "load";
-      if (
-        operation.waitUntil !== undefined &&
-        !["load", "domcontentloaded"].includes(operation.waitUntil)
-      )
-        fail("INVALID_INPUT", "Unsupported navigation wait condition.");
-      const loaded = new Set();
-      const stop = cdp.onEvent((event) => {
-        if (
-          event.sessionId === session &&
-          event.method === "Page.lifecycleEvent" &&
-          event.params.name === eventName
-        )
-          loaded.add(event.params.loaderId);
-      });
-      try {
-        await cdp.call(
-          "Page.setLifecycleEventsEnabled",
-          { enabled: true },
-          session,
-        );
-        control.dispatched();
-        const navigation = await cdp.call("Page.navigate", { url }, session);
-        if (navigation.errorText)
-          fail(
-            "NAVIGATION_FAILED",
-            `Navigation failed: ${navigation.errorText}`,
-          );
-        if (navigation.loaderId)
-          while (!loaded.has(navigation.loaderId)) await delay(control);
-        control.completed();
-      } finally {
-        stop();
-      }
+      navigation = await navigatePage(cdp, operation, control);
     } else if (type === "wait") {
       await waitForCondition(cdp, operation, control);
     } else if (type !== "snapshot") {
-      await performElementAction(cdp, operation, control);
+      wait = await performElementAction(cdp, operation, control);
     }
     try {
       return {
         snapshot: await snapshotPage(
           cdp,
           boundedInteger(payload.snapshotLimit, 24_000, 1000, 100_000),
+          type === "snapshot" ? operation : {},
         ),
+        ...(wait ? { wait, actionCompleted: true } : {}),
+        ...(navigation
+          ? { navigation, actionCompleted: navigation.committed }
+          : {}),
         ...(dialog ? { dialog } : {}),
       };
     } catch (error) {
-      if (control.revoked || control.actionState !== "completed") throw error;
-      return { observationError: publicError(error), actionCompleted: true };
+      if (
+        control.revoked ||
+        (control.actionState !== "completed" && !navigation)
+      )
+        throw error;
+      return {
+        observationError: publicError(error),
+        actionCompleted: control.actionState === "completed",
+        ...(wait ? { wait } : {}),
+        ...(navigation ? { navigation } : {}),
+      };
     }
   } finally {
     removeListener();
@@ -326,68 +197,171 @@ export async function executeOperation(payload, control) {
   }
 }
 
-async function waitForCondition(cdp, operation, control) {
-  const condition = operation.condition;
-  if (!condition || !["url", "element"].includes(condition.kind))
+function validateWaitCondition(condition) {
+  if (
+    !condition ||
+    typeof condition !== "object" ||
+    Array.isArray(condition) ||
+    !["url", "element"].includes(condition.kind)
+  )
     fail("INVALID_INPUT", "A supported wait condition is required.");
+  const fields =
+    condition.kind === "url"
+      ? ["kind", "value", "match"]
+      : ["kind", "locator", "state"];
+  if (Object.keys(condition).some((field) => !fields.includes(field)))
+    fail("INVALID_INPUT", "Unsupported wait condition field.");
+  if (condition.kind === "element") {
+    validateLocator(condition.locator);
+    if (
+      !["attached", "detached", "visible", "hidden"].includes(condition.state)
+    )
+      fail("INVALID_INPUT", "Invalid element wait state.");
+  } else if (
+    typeof condition.value !== "string" ||
+    !condition.value ||
+    condition.value.length > 8192 ||
+    !["exact", "contains"].includes(condition.match ?? "exact")
+  )
+    fail("INVALID_INPUT", "Invalid URL wait.");
+}
+
+async function waitForCondition(
+  cdp,
+  operation,
+  control,
+  { deadline = Infinity, allowDocumentChange = false } = {},
+) {
+  const condition = operation.condition;
+  validateWaitCondition(condition);
   const session = await cdp.fixedSession();
-  if (condition.kind === "element") validateLocator(condition.locator);
+  if (Number.isFinite(deadline)) {
+    const source = cdp;
+    cdp = {
+      ...source,
+      call(method, params, sessionId, options = {}) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0)
+          fail(
+            "WAIT_TIMEOUT",
+            "The post-click condition exceeded its deadline.",
+          );
+        return source.call(method, params, sessionId, {
+          ...options,
+          timeoutMs: Math.max(
+            1,
+            Math.min(options.timeoutMs ?? 10_000, Math.ceil(remaining)),
+          ),
+        });
+      },
+    };
+  }
   while (true) {
     control.assert();
+    if (performance.now() >= deadline) return false;
     let done = false;
-    if (condition.kind === "url") {
-      if (
-        typeof condition.value !== "string" ||
-        !["exact", "contains"].includes(condition.match || "exact")
-      )
-        fail("INVALID_INPUT", "Invalid URL wait.");
-      const result = await cdp.call(
-        "Runtime.evaluate",
-        { expression: "location.href", returnByValue: true },
-        session,
-      );
-      const url = result.result?.value || "";
-      done =
-        condition.match === "contains"
-          ? url.includes(condition.value)
-          : url === condition.value;
-    } else {
-      if (
-        !["attached", "detached", "visible", "hidden"].includes(condition.state)
-      )
-        fail("INVALID_INPUT", "Invalid element wait state.");
-      await assertDocument(cdp, operation.expectedDocument);
-      let handle;
-      try {
-        handle = await resolveLocator(cdp, condition.locator);
-      } catch (error) {
-        if (error.code !== "TARGET_NOT_FOUND") throw error;
-      }
-      if (!handle)
-        done = condition.state === "detached" || condition.state === "hidden";
-      else {
-        const visible = await callOnNode(
-          cdp,
-          handle,
-          `function(){if(!this.isConnected) return false; const s=getComputedStyle(this); return !!this.getClientRects().length && s.visibility !== 'hidden' && s.display !== 'none';}`,
+    try {
+      if (condition.kind === "url") {
+        const result = checkEvaluation(
+          await cdp.call(
+            "Runtime.evaluate",
+            { expression: "location.href", returnByValue: true },
+            session,
+          ),
         );
+        const url = result.result?.value || "";
         done =
-          condition.state === "attached" ||
-          (condition.state === "visible" && visible) ||
-          (condition.state === "hidden" && !visible);
-        await cdp.call(
-          "Runtime.releaseObject",
-          { objectId: handle.objectId },
-          session,
-        );
+          condition.match === "contains"
+            ? url.includes(condition.value)
+            : url === condition.value;
+      } else {
+        if (!allowDocumentChange)
+          await assertDocument(cdp, operation.expectedDocument);
+        let handle;
+        try {
+          handle = await resolveLocator(cdp, condition.locator);
+        } catch (error) {
+          if (error.code !== "TARGET_NOT_FOUND") throw error;
+        }
+        if (!handle)
+          done = condition.state === "detached" || condition.state === "hidden";
+        else {
+          try {
+            const visible = await callOnNode(
+              cdp,
+              handle,
+              `function(){if(!this.isConnected) return false; const s=getComputedStyle(this); return !!this.getClientRects().length && s.visibility !== 'hidden' && s.display !== 'none';}`,
+            );
+            done =
+              condition.state === "attached" ||
+              (condition.state === "visible" && visible) ||
+              (condition.state === "hidden" && !visible);
+          } finally {
+            if (!control.revoked)
+              await cdp
+                .call(
+                  "Runtime.releaseObject",
+                  { objectId: handle.objectId },
+                  session,
+                )
+                .catch(() => {});
+          }
+        }
       }
+    } catch (error) {
+      control.assert();
+      if (
+        (error.code === "WAIT_TIMEOUT" || error.code === "OPERATION_TIMEOUT") &&
+        performance.now() >= deadline
+      )
+        return false;
+      // Navigation can replace an execution context between two read calls.
+      // Retry only the observation; never replay the click or ignore ambiguity.
+      if (
+        control.revoked ||
+        !allowDocumentChange ||
+        !(
+          error.code === "TARGET_CHANGED" ||
+          (error.code === "CDP_ERROR" &&
+            /execution context|cannot find context|cannot find object|node with given id/i.test(
+              error.message,
+            ))
+        )
+      )
+        throw error;
     }
-    if (done) return;
-    await delay(control);
+    control.assert();
+    if (done) return true;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    await delay(control, Math.min(50, remaining));
   }
 }
 
-async function performElementAction(cdp, operation, control) {
+export async function performElementAction(cdp, operation, control) {
+  const postcondition =
+    operation.type === "click" ? operation.waitFor : undefined;
+  if (operation.waitTimeoutMs !== undefined && !postcondition)
+    fail("INVALID_INPUT", "waitTimeoutMs requires a click waitFor condition.");
+  let waitTimeoutMs;
+  if (postcondition !== undefined) {
+    validateWaitCondition(postcondition);
+    waitTimeoutMs = boundedInteger(operation.waitTimeoutMs, 5000, 100, 60_000);
+    if (
+      postcondition.kind === "element" &&
+      postcondition.locator.kind === "css"
+    )
+      checkEvaluation(
+        await cdp.call(
+          "Runtime.evaluate",
+          {
+            expression: `(() => { document.querySelectorAll(${JSON.stringify(postcondition.locator.selector)}); return true; })()`,
+            returnByValue: true,
+          },
+          await cdp.fixedSession(),
+        ),
+      );
+  }
   await assertDocument(cdp, operation.expectedDocument);
   const handle = await resolveLocator(cdp, operation.locator);
   const session = handle.session;
@@ -561,5 +535,32 @@ async function performElementAction(cdp, operation, control) {
       await cdp
         .call("Runtime.releaseObject", { objectId: handle.objectId }, session)
         .catch(() => {});
+  }
+  if (postcondition) {
+    const remaining = Math.max(
+      0,
+      (control.deadline ?? Infinity) - performance.now(),
+    );
+    // Leave time for the result snapshot inside the operation's overall cap.
+    const budget = Math.min(
+      waitTimeoutMs,
+      Number.isFinite(remaining)
+        ? Math.max(0, remaining - Math.min(1000, remaining / 5))
+        : waitTimeoutMs,
+    );
+    const satisfied = await waitForCondition(
+      cdp,
+      { condition: postcondition },
+      control,
+      {
+        deadline: performance.now() + budget,
+        allowDocumentChange: true,
+      },
+    );
+    return {
+      status: satisfied ? "satisfied" : "timed_out",
+      condition: postcondition,
+      timeoutMs: Math.floor(budget),
+    };
   }
 }

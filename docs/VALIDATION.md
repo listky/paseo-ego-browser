@@ -22,7 +22,7 @@ Date: 2026-12-07. This records observed results, not a promise that every websit
 - Fixed-target CDP, foreign-session rejection, revoked sends, exact locator uniqueness, input-as-data serialization and browser startup locks.
 - Creation intent removal when nothing was sent; unresolved intents retained when an outcome is unknown, preventing replay.
 
-`npm run test:integration` passed 17 concrete browser scenarios (19 TAP tests including their groups):
+`npm run test:integration` passed 27 concrete browser scenarios (31 TAP tests including their groups):
 
 1. Diagnostics do not launch a browser.
 2. Two agents own different pages; existing and first-time callers cannot use another agent's pageId.
@@ -41,6 +41,22 @@ Date: 2026-12-07. This records observed results, not a promise that every websit
 15. A granted bootstrap can finish after caller cancellation/EOF and only opens a blank page.
 16. A second bootstrap validates and reuses the same browser identity.
 17. A lost worker creation result leaves an exact marker recoverable by management inspection.
+18. A click whose URL changes immediately waits for delayed SPA content before returning its snapshot.
+19. A post-click wait timeout returns `WAIT_TIMEOUT`, a completed action and a usable observation; the click count stays at one.
+20. A post-click element condition can observe a newly navigated document.
+21. Main and observed-region scopes filter before output limits; missing observation and stale region snapshots are rejected.
+22. Nested display-name and username links have distinct inline locators; ambiguity is measured globally even when another match is outside the selected region.
+23. Viewport snapshots exclude text and action candidates below the fold.
+24. Default navigation returns rendered content while a subordinate image remains unfinished.
+25. Default new-tab navigation behaves the same way.
+26. Explicit `waitUntil:load` navigation times out with a confirmed commit and usable snapshot, without replay.
+27. Explicit `waitUntil:load` new-tab navigation preserves its created page, completed action and snapshot on timeout.
+
+The observation regressions use local fixtures in real Chrome, including an immediate URL change with an 800 ms content delay, a navigation-heavy page, nested `Listky`/`listky` links and duplicate names. The old embedded runtime reproduced the stale Overview snapshot before the fix. Navigation unit regressions also cover missing lifecycle events, deferred scripts, top-frame/loader identity, cancellation and observation budget. A virtual parent clock with a real worker proves the 60-second operation retains its two-second cleanup grace. Windows startup tests cover transient `DevToolsActivePort` `EBUSY` while preserving permission failures and the original deadline.
+
+The final full browser run passed all 26 server integration tests and all five runtime lifecycle tests. The temporary-profile cleanup now also closes a recorded incomplete browser startup, preventing locked profile removal from hiding the original failure.
+
+Actual Google/GitHub testing used the plugin tools and embedded worker. Google navigation and input succeeded, but submitting the query triggered Google's human-verification page; successful Google search results are not claimed. GitHub's search → Users → exact `listky` → Repositories sequence succeeded. Clicking Repositories with an element postcondition returned the search field and list in 1.94 seconds. Main, viewport and observed-region snapshots, inline distinct username locators and completed-click wait timeout were exercised on those pages. See [LIVE_BROWSER_VALIDATION.md](LIVE_BROWSER_VALIDATION.md) for the evidence and public-profile summary.
 
 `npm run test:package` verifies the actual npm archive, installed from a different working directory with neither source `runtime/` nor `node_modules/` in the extracted package. A real isolated Paseo daemon reports it running, compiles both bundles, serves settings/status/error RPCs, extracts and executes the embedded worker, and reloads successfully. See [PASEO_TESTING.md](PASEO_TESTING.md) for the reproducible procedure.
 
@@ -50,7 +66,7 @@ The actual local Paseo Web UI was also checked against a separate test daemon. T
 
 No real model/provider session was run. Hook routing, schema contracts and actual daemon installation passed, but Codex/Claude/ACP tool delivery must be exercised in the user's chosen provider before advertising those combinations as verified. Provider-internal subagents without distinct Paseo identities share the parent's space.
 
-The full browser suite has not been run on macOS/Linux, and Edge received only a smoke test. Cross-frame interaction, visual model input and file transfers are intentionally outside version 0.1.0.
+The full browser suite has not been run on macOS/Linux, and Edge received only a smoke test. Cross-frame interaction, visual model input and file transfers are intentionally outside version 0.1.1.
 
 Agent panel buttons and multiple-page lists are covered by their contracts and controller integration, but were not exercised in a live model session. Native iOS/Android rendering and light-theme appearance were not visually checked.
 

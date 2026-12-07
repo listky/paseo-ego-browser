@@ -151,3 +151,24 @@ test("non-JSON controller results become a bounded protocol error", () => {
   assert.equal(result.isError, true);
   assert.match(result.text ?? "", /OUTPUT_INVALID/u);
 });
+
+test("wait timeout keeps the completed click and fresh observation in text-only tool output", () => {
+  const value = {
+    ok: false,
+    actionState: "completed" as const,
+    snapshotId: "after-click",
+    data: {
+      wait: { status: "timed_out" },
+      snapshot: { text: "Loading repositories" },
+    },
+    error: {
+      code: "WAIT_TIMEOUT",
+      message: "Click completed but the postcondition timed out.",
+      nextStep: "Do not repeat the click. Observe again.",
+    },
+  };
+  const result = toAgentResult(value);
+  assert.equal(result.isError, true);
+  assert.deepEqual(JSON.parse(result.text ?? ""), value);
+  assert.deepEqual(result.structuredContent, value);
+});

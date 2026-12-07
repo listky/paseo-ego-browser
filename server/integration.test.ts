@@ -40,34 +40,91 @@ function target(result: BrowserResult, value: Locator) {
 }
 
 async function closeTestBrowser(root: string): Promise<void> {
-  let identity: { wsUrl: string; pid: number };
-  try {
-    identity = JSON.parse(
-      await readFile(path.join(root, "browser.json"), "utf8"),
+  let identity: { wsUrl?: string; pid: number; profileDir: string } | undefined;
+  for (const file of ["browser.json", "browser-starting.json"]) {
+    let candidate: NonNullable<typeof identity>;
+    try {
+      candidate = JSON.parse(await readFile(path.join(root, file), "utf8"));
+    } catch (error) {
+      // A startup failure can leave only browser-starting.json.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    assert.equal(
+      path.resolve(candidate.profileDir),
+      path.join(root, "profile"),
     );
-  } catch {
-    return;
+    assert.ok(Number.isInteger(candidate.pid) && candidate.pid > 0);
+    if (processAlive(candidate.pid)) {
+      identity = candidate;
+      break;
+    }
   }
-  if (!processAlive(identity.pid)) return;
-  await new Promise<void>((resolve, reject) => {
-    const socket = new WebSocket(identity.wsUrl);
-    const timer = setTimeout(() => {
-      socket.close();
-      reject(new Error("Test browser did not close."));
-    }, 5000);
-    socket.onopen = () =>
-      socket.send(JSON.stringify({ id: 1, method: "Browser.close" }));
-    socket.onclose = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    socket.onerror = () => {
-      clearTimeout(timer);
-      reject(new Error("Cannot connect to test browser for cleanup."));
-    };
-  });
+  if (!identity) return;
+  if (!identity.wsUrl) {
+    // A failed bootstrap can leave its owned Chrome running before browser.json
+    // is committed. Close it before removing the profile or Windows retries
+    // locked-file removal for minutes and hides the original startup failure.
+    try {
+      const [port, browserPath] = (
+        await readFile(
+          path.join(identity.profileDir, "DevToolsActivePort"),
+          "utf8",
+        )
+      )
+        .trim()
+        .split(/\r?\n/u);
+      assert.match(port, /^\d+$/u);
+      assert.match(browserPath, /^\/devtools\/browser\/[\w-]+$/u);
+      identity.wsUrl = `ws://127.0.0.1:${port}${browserPath}`;
+    } catch {
+      process.kill(identity.pid);
+      for (
+        let attempt = 0;
+        attempt < 50 && processAlive(identity.pid);
+        attempt++
+      )
+        await delay(100);
+      assert.equal(
+        processAlive(identity.pid),
+        false,
+        "Starting test browser still alive",
+      );
+      return;
+    }
+  }
+  const wsUrl = identity.wsUrl;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const socket = new WebSocket(wsUrl);
+      const timer = setTimeout(() => {
+        socket.close();
+        reject(new Error("Test browser did not close."));
+      }, 5000);
+      socket.onopen = () =>
+        socket.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+      socket.onclose = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      socket.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("Cannot connect to test browser for cleanup."));
+      };
+    });
+  } catch {
+    // A failed startup may publish a port before CDP becomes reachable. The
+    // recorded process belongs to this exact temporary profile and must still
+    // be reaped before removing its files.
+  }
   for (let attempt = 0; attempt < 50 && processAlive(identity.pid); attempt++)
     await delay(100);
+  if (processAlive(identity.pid)) {
+    // Chrome and Edge may retain a background process after Browser.close.
+    process.kill(identity.pid);
+    for (let attempt = 0; attempt < 50 && processAlive(identity.pid); attempt++)
+      await delay(100);
+  }
   assert.equal(processAlive(identity.pid), false, "Test browser still alive");
 }
 
@@ -467,6 +524,470 @@ test(
           );
         },
       );
+    } finally {
+      await controller.dispose();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closeTestBrowser(root);
+      await rm(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 200,
+      });
+    }
+  },
+);
+
+test(
+  "real browser: observation improvements",
+  { skip: process.env.PASEO_EGO_INTEGRATION !== "1", timeout: 90_000 },
+  async (suite) => {
+    const root = await mkdtemp(
+      path.join(os.tmpdir(), "paseo-ego-observation-"),
+    );
+    const server = createServer((request, response) => {
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
+      const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+      let body: string;
+      if (pathname === "/scope") {
+        const navigation = Array.from(
+          { length: 250 },
+          (_, index) =>
+            `<button>Global navigation ${index}: ${"Navigation information ".repeat(6)}</button>`,
+        ).join("\n");
+        body = `<nav>${navigation}</nav>
+          <main id="main-content"><h1>Search users</h1>
+            <section id="results" aria-label="Results">
+              <article><h2><a id="display-name" href="/profile">Listky</a> <a id="username" href="/profile">listky</a></h2>
+                <p>Repository author from the search results</p>
+              </article>
+              <button id="result-action">Shared action</button>
+              <a href="/same">Repeated profile</a><a href="/same">Repeated profile</a>
+            </section>
+            <p>Outside the results region</p>
+          </main><footer><button>Shared action</button></footer>`;
+      } else if (pathname === "/viewport") {
+        body = `<header>Visible viewport banner</header><main>
+          <p>Viewport opening content</p><button id="top-action">Top action</button>
+          <div style="height:4000px"></div>
+          <p>Below viewport content</p><button id="bottom-action">Bottom action</button>
+        </main>`;
+      } else if (pathname === "/destination") {
+        body = '<main data-testid="route-ready">Destination content</main>';
+      } else {
+        body = `<button id="repositories">Repositories 34</button>
+          <a id="destination" href="/destination">Open destination</a>
+          <main id="content">Overview</main>
+          <script>
+            let clicks = 0;
+            document.querySelector('#repositories').onclick = () => {
+              document.title = 'Clicks ' + (++clicks);
+              history.pushState({}, '', '?tab=repositories');
+              setTimeout(() => {
+                document.querySelector('#content').innerHTML = '<input type="search" aria-label="Find a repository…" placeholder="Find a repository…"><p>Repository list is ready</p>';
+              }, 800);
+            };
+          </script>`;
+      }
+      response.end(
+        `<!doctype html><html><head><title>Observation fixture</title></head><body>${body}</body></html>`,
+      );
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const url = `http://127.0.0.1:${address.port}`;
+    const controller = new BrowserController(
+      async () =>
+        BrowserSettingsSchema.parse({ nodeExecutable: process.execPath }),
+      { dataRoot: root },
+    );
+    const navigate = async (route: string) =>
+      succeeded(
+        await controller.execute("observer", "navigate", {
+          url: `${url}${route}`,
+        }),
+      );
+    const repositories = (result: BrowserResult) =>
+      target(
+        result,
+        locator(
+          result,
+          (item) => item.kind === "role" && item.name === "Repositories 34",
+        ),
+      );
+    try {
+      await suite.test(
+        "click waits for delayed content after an immediate SPA URL change",
+        async () => {
+          const before = await navigate("/spa");
+          assert.match((before.data?.snapshot as Observed).text, /Overview/u);
+          assert.ok(
+            !(before.data?.snapshot as Observed).candidates.some(
+              ({ locator }) =>
+                locator.kind === "role" &&
+                locator.name === "Find a repository…",
+            ),
+          );
+          const result = succeeded(
+            await controller.execute("observer", "click", {
+              ...repositories(before),
+              waitFor: {
+                kind: "element",
+                locator: {
+                  kind: "role",
+                  role: "searchbox",
+                  name: "Find a repository…",
+                },
+                state: "visible",
+              },
+              waitTimeoutMs: 5000,
+            }),
+          );
+          assert.equal(result.actionState, "completed");
+          const snapshot = result.data?.snapshot as Observed & {
+            url: string;
+            title: string;
+          };
+          assert.match(snapshot.url, /\?tab=repositories$/u);
+          assert.match(snapshot.text, /Repository list is ready/u);
+          assert.doesNotMatch(snapshot.text, /Overview/u);
+          assert.equal(snapshot.title, "Clicks 1");
+          assert.equal(
+            (result.data?.wait as { status: string }).status,
+            "satisfied",
+          );
+        },
+      );
+      await suite.test(
+        "post-click timeout preserves completion, observation and one click",
+        async () => {
+          const before = await navigate("/spa");
+          const result = await controller.execute("observer", "click", {
+            ...repositories(before),
+            waitFor: {
+              kind: "element",
+              locator: { kind: "testId", value: "never-created" },
+              state: "visible",
+            },
+            waitTimeoutMs: 100,
+          });
+          assert.equal(result.ok, false, JSON.stringify(result));
+          assert.equal(result.error?.code, "WAIT_TIMEOUT");
+          assert.equal(result.actionState, "completed");
+          assert.equal(
+            (result.data?.wait as { status: string }).status,
+            "timed_out",
+          );
+          assert.ok(
+            result.snapshotId,
+            "A wait timeout must retain a usable observation.",
+          );
+          assert.equal(
+            (result.data?.snapshot as { title: string }).title,
+            "Clicks 1",
+          );
+          const info = succeeded(
+            await controller.execute("observer", "page_info", {}),
+          );
+          assert.equal(
+            info.data?.title,
+            "Clicks 1",
+            "Waiting must never replay the click.",
+          );
+        },
+      );
+      await suite.test(
+        "post-click element waits follow a full document navigation",
+        async () => {
+          const before = await navigate("/spa");
+          const result = succeeded(
+            await controller.execute("observer", "click", {
+              ...target(
+                before,
+                locator(
+                  before,
+                  (item) =>
+                    item.kind === "css" && item.selector === "#destination",
+                ),
+              ),
+              waitFor: {
+                kind: "element",
+                locator: { kind: "testId", value: "route-ready" },
+                state: "visible",
+              },
+              waitTimeoutMs: 5000,
+            }),
+          );
+          assert.match(
+            (result.data?.snapshot as Observed).text,
+            /Destination content/u,
+          );
+          assert.equal(
+            (result.data?.wait as { status: string }).status,
+            "satisfied",
+          );
+        },
+      );
+      await suite.test(
+        "main and observed region scopes filter before output limits",
+        async () => {
+          const full = await navigate("/scope");
+          assert.equal(full.truncated, true);
+          assert.match((full.data?.snapshot as Observed).text, /\[TRUNCATED:/u);
+          assert.equal(
+            (full.data?.snapshot as { truncation: { text: boolean } })
+              .truncation.text,
+            true,
+          );
+          const main = succeeded(
+            await controller.execute("observer", "snapshot", { scope: "main" }),
+          );
+          const snapshot = main.data?.snapshot as Observed;
+          assert.match(snapshot.text, /Search users/u);
+          assert.match(
+            snapshot.text,
+            /Repository author from the search results/u,
+          );
+          assert.doesNotMatch(snapshot.text, /Global navigation/u);
+          assert.equal(main.truncated, false);
+          const region = succeeded(
+            await controller.execute("observer", "snapshot", {
+              ...target(
+                main,
+                locator(
+                  main,
+                  (item) => item.kind === "css" && item.selector === "#results",
+                ),
+              ),
+              scope: "region",
+            }),
+          );
+          assert.match(
+            (region.data?.snapshot as Observed).text,
+            /Repository author from the search results/u,
+          );
+          assert.doesNotMatch(
+            (region.data?.snapshot as Observed).text,
+            /Search users|Outside the results region/u,
+          );
+          const unobserved = await controller.execute("observer", "snapshot", {
+            ...target(region, { kind: "css", selector: "#not-observed" }),
+            scope: "region",
+          });
+          assert.equal(unobserved.error?.code, "LOCATOR_NOT_OBSERVED");
+          const stale = await controller.execute("observer", "snapshot", {
+            ...target(main, { kind: "css", selector: "#results" }),
+            scope: "region",
+          });
+          assert.equal(stale.error?.code, "STALE_SNAPSHOT");
+        },
+      );
+      await suite.test(
+        "nested result links carry exact inline locators and global uniqueness",
+        async () => {
+          await navigate("/scope");
+          const result = succeeded(
+            await controller.execute("observer", "snapshot", { scope: "main" }),
+          );
+          const snapshot = result.data?.snapshot as Observed;
+          for (const name of ["Listky", "listky"]) {
+            const inline = snapshot.text
+              .split("\n")
+              .find((line) => line.includes(`link "${name}"`));
+            assert.ok(inline, snapshot.text);
+            const value = locator(
+              result,
+              (item) =>
+                item.kind === "role" &&
+                item.role === "link" &&
+                item.name === name,
+            );
+            assert.ok(
+              inline.includes(`locator=${JSON.stringify(value)}`),
+              inline,
+            );
+            assert.match(inline, /matchCount=1, unique=true/u);
+          }
+          const ambiguous = snapshot.text
+            .split("\n")
+            .filter((line) => line.includes('link "Repeated profile"'));
+          assert.equal(ambiguous.length, 2, snapshot.text);
+          for (const line of ambiguous)
+            assert.match(line, /matchCount=2, unique=false/u);
+          assert.ok(
+            !snapshot.candidates.some(
+              ({ locator }) =>
+                locator.kind === "role" && locator.name === "Repeated profile",
+            ),
+          );
+          assert.ok(
+            !snapshot.candidates.some(
+              ({ locator }) =>
+                locator.kind === "role" && locator.name === "Shared action",
+            ),
+            "A locator must stay ambiguous when another match is outside the selected scope.",
+          );
+          const clicked = succeeded(
+            await controller.execute("observer", "click", {
+              ...target(
+                result,
+                locator(
+                  result,
+                  (item) =>
+                    item.kind === "role" &&
+                    item.role === "link" &&
+                    item.name === "listky",
+                ),
+              ),
+              waitFor: { kind: "url", value: "/profile", match: "contains" },
+              waitTimeoutMs: 5000,
+            }),
+          );
+          assert.equal(clicked.actionState, "completed");
+          const info = succeeded(
+            await controller.execute("observer", "page_info", {}),
+          );
+          assert.equal(info.data?.url, `${url}/profile`);
+        },
+      );
+      await suite.test(
+        "viewport scope excludes rendered content below the fold",
+        async () => {
+          const full = await navigate("/viewport");
+          assert.match(
+            (full.data?.snapshot as Observed).text,
+            /Below viewport content/u,
+          );
+          const viewport = succeeded(
+            await controller.execute("observer", "snapshot", {
+              scope: "viewport",
+            }),
+          );
+          const snapshot = viewport.data?.snapshot as Observed;
+          assert.match(snapshot.text, /Viewport opening content/u);
+          assert.doesNotMatch(
+            snapshot.text,
+            /Below viewport content|Bottom action/u,
+          );
+          assert.ok(
+            !snapshot.candidates.some(
+              ({ locator }) =>
+                locator.kind === "css" && locator.selector === "#bottom-action",
+            ),
+          );
+        },
+      );
+    } finally {
+      await controller.dispose();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closeTestBrowser(root);
+      await rm(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 200,
+      });
+    }
+  },
+);
+
+test(
+  "real browser: navigation readiness with an unfinished image",
+  { skip: process.env.PASEO_EGO_INTEGRATION !== "1", timeout: 45_000 },
+  async (suite) => {
+    const root = await mkdtemp(
+      path.join(os.tmpdir(), "paseo-ego-navigation-readiness-"),
+    );
+    const pageRequests = new Map<string, number>();
+    const server = createServer((request, response) => {
+      if (request.url?.startsWith("/never.png")) {
+        response.writeHead(200, { "Content-Type": "image/png" });
+        response.flushHeaders();
+        // Keep the load event pending while DOMContentLoaded and body are ready.
+        return;
+      }
+      const requestPath = request.url ?? "/";
+      pageRequests.set(requestPath, (pageRequests.get(requestPath) ?? 0) + 1);
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
+      response.end(`<!doctype html><html><head><title>Loading</title></head><body>
+        <main><h1>Readable navigation content</h1><p>Body available before the image finishes.</p>
+        <img src="/never.png?from=${encodeURIComponent(requestPath)}" alt="Pending image"></main>
+        <script>
+          addEventListener('DOMContentLoaded', () => document.title = 'Document ready');
+          addEventListener('load', () => document.title = 'Fully loaded');
+        </script></body></html>`);
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const url = `http://127.0.0.1:${address.port}`;
+    const controller = new BrowserController(
+      async () =>
+        BrowserSettingsSchema.parse({ nodeExecutable: process.execPath }),
+      { dataRoot: root },
+    );
+    function assertNavigation(
+      result: BrowserResult,
+      status: "ready" | "timed_out",
+      waitUntil: "domcontentloaded" | "load",
+    ) {
+      const { timeoutMs, ...navigation } = result.data?.navigation as {
+        timeoutMs: number;
+      };
+      assert.deepEqual(navigation, { status, waitUntil, committed: true });
+      assert.ok(timeoutMs > 0 && timeoutMs <= 1500);
+      assert.equal(result.actionState, "completed");
+      assert.ok(result.snapshotId, JSON.stringify(result));
+      assert.match(
+        (result.data?.snapshot as Observed).text,
+        /Readable navigation content/u,
+      );
+    }
+    try {
+      // Exclude browser startup from each navigation's short readiness budget.
+      succeeded(await controller.execute("navigator", "new_tab", {}));
+      for (const action of ["navigate", "new_tab"] as const) {
+        await suite.test(
+          `${action} defaults to DOMContentLoaded and returns a readable body`,
+          async () => {
+            const requestPath = `/${action}-default`;
+            const result = succeeded(
+              await controller.execute("navigator", action, {
+                url: `${url}${requestPath}`,
+                timeoutMs: 1500,
+              }),
+            );
+            assertNavigation(result, "ready", "domcontentloaded");
+            assert.equal(pageRequests.get(requestPath), 1);
+          },
+        );
+        await suite.test(
+          `${action} reports a completed navigation with a snapshot when load times out`,
+          async () => {
+            const requestPath = `/${action}-load`;
+            const result = await controller.execute("navigator", action, {
+              url: `${url}${requestPath}`,
+              waitUntil: "load",
+              timeoutMs: 1500,
+            });
+            assert.equal(result.ok, false, JSON.stringify(result));
+            assert.equal(result.error?.code, "NAVIGATION_TIMEOUT");
+            assertNavigation(result, "timed_out", "load");
+            assert.equal(
+              pageRequests.get(requestPath),
+              1,
+              "Navigation must not replay.",
+            );
+          },
+        );
+      }
     } finally {
       await controller.dispose();
       server.closeAllConnections();

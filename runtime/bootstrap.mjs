@@ -13,6 +13,7 @@ import { join, resolve, isAbsolute, delimiter } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { serve } from "./protocol.mjs";
 import { connectBrowser, validateEndpoint } from "./cdp.mjs";
 import { RuntimeError, fail } from "./errors.mjs";
@@ -116,13 +117,22 @@ export async function discoverBrowser(
 
 async function activeEndpoint(profileDir, signal) {
   let lines;
-  try {
-    lines = (await readFile(join(profileDir, "DevToolsActivePort"), "utf8"))
-      .trim()
-      .split(/\r?\n/);
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
+  while (true) {
+    signal.throwIfAborted();
+    try {
+      lines = (await readFile(join(profileDir, "DevToolsActivePort"), "utf8"))
+        .trim()
+        .split(/\r?\n/);
+      break;
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      if (error.code !== "EBUSY") throw error;
+      // Chrome can briefly lock this file while writing its endpoint on
+      // Windows. Keep the original startup deadline and permission errors.
+      await delay(100, undefined, { signal }).catch((delayError) => {
+        throw signal.aborted ? signal.reason : delayError;
+      });
+    }
   }
   const port = Number(lines[0]);
   const browserId = /^\/devtools\/browser\/([A-Za-z0-9-]+)$/.exec(

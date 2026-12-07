@@ -2,6 +2,7 @@
 // Copyright (c) 2026 CitroLabs
 // Adapted from the MIT ego-lite Linux host; see ../LICENSE and ../PATCHES.md.
 import { createSessionResolver } from "./session.mjs";
+import { fail } from "../errors.mjs";
 
 /**
  * snapshot() — the semantic page view the agent reads.
@@ -65,8 +66,10 @@ const STRUCTURAL_ROLES = new Set([
   "img", "label", "legend", "group", "iframe", "video", "audio",
 ]);
 
-const MAX_NAME = 120;
-const MAX_TEXT = 200;
+// The outer observation formatter owns the text budget and reports omissions.
+// Per-node shortening here would silently discard tails even in a scoped view.
+const MAX_NAME = Infinity;
+const MAX_TEXT = Infinity;
 
 function squash(value, limit = MAX_TEXT) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -104,10 +107,12 @@ function decodeDocument(document, strings) {
 
   const layoutBounds = new Map();
   const layoutText = new Map();
+  const layoutVisibility = new Map();
   const layout = document.layout || {};
   for (let i = 0; i < (layout.nodeIndex || []).length; i += 1) {
     const nodeIndex = layout.nodeIndex[i];
     layoutBounds.set(nodeIndex, layout.bounds?.[i]);
+    layoutVisibility.set(nodeIndex, str(layout.styles?.[i]?.[0]));
     const text = str(layout.text?.[i]);
     if (text) layoutText.set(nodeIndex, text);
   }
@@ -131,6 +136,7 @@ function decodeDocument(document, strings) {
       backendNodeId: nodes.backendNodeId?.[i],
       attributes,
       bounds: layoutBounds.get(i),
+      visibility: layoutVisibility.get(i),
       text: layoutText.get(i),
       clickable: clickable.has(i),
       inputValue: inputValue.has(i) ? str(inputValue.get(i)) : undefined,
@@ -251,17 +257,27 @@ function intersectsViewport(bounds, viewport) {
   );
 }
 
-function renderDocument(doc, documents, options, out, refs, depth, seenDocs) {
-  const { viewport, includeActionMarks, includeStableLocator } = options;
+function renderDocument(doc, documents, options, out, refs, depth, seenDocs, rootIndex = 0) {
+  const { viewport, includeActionMarks, includeStableLocator, lines, scopedNodeIds } = options;
 
-  const emit = (indent, line) => out.push(`${"  ".repeat(indent)}${line}`);
+  const emit = (indent, line, node) => {
+    const text = `${"  ".repeat(indent)}${line}`;
+    out.push(text);
+    lines.push({ text, backendNodeId: node?.backendNodeId, topDocument: doc === documents[0] });
+  };
+  const hasInteractiveDescendant = (index) => (doc.children.get(index) || []).some(child => {
+    const node = doc.nodes[child];
+    return node && (INTERACTIVE_ROLES.has(roleOf(node)) || node.clickable ||
+      node.attributes.onclick !== undefined || node.attributes.tabindex !== undefined ||
+      hasInteractiveDescendant(child));
+  });
 
   const walk = (index, indent) => {
     const node = doc.nodes[index];
     if (!node) return;
 
     if (node.nodeType === 3) {
-      const text = squash(node.text || node.value);
+      const text = squash(node.text || node.value, Infinity);
       // Text only counts as rendered when it made it into the layout tree, and
       // it answers to the same viewport scope as an element does. Skipping this
       // check meant `only_within_viewport` still emitted every paragraph below
@@ -269,10 +285,11 @@ function renderDocument(doc, documents, options, out, refs, depth, seenDocs) {
       // why scoping the view saved so much less than it looked like it should.
       if (
         text &&
+        node.visibility !== "hidden" && node.visibility !== "collapse" &&
         node.text !== undefined &&
         intersectsViewport(node.bounds, viewport)
       ) {
-        emit(indent, `text: ${text}`);
+        emit(indent, `text: ${text}`, node);
       }
       return;
     }
@@ -286,18 +303,26 @@ function renderDocument(doc, documents, options, out, refs, depth, seenDocs) {
     const role = roleOf(node);
     if (role === "hidden") return;
 
-    const rendered = node.bounds && node.bounds[2] > 0 && node.bounds[3] > 0;
+    const rendered = node.bounds && node.bounds[2] > 0 && node.bounds[3] > 0 && node.visibility !== "hidden" && node.visibility !== "collapse";
     const inScope = rendered && intersectsViewport(node.bounds, viewport);
+    if (inScope && doc === documents[0]) scopedNodeIds.add(node.backendNodeId);
 
     // An iframe is a document boundary: recurse into its content document so
     // nested frames appear inline in one tree.
     if (node.contentDocumentIndex !== undefined) {
       const childDoc = documents[node.contentDocumentIndex];
-      if (childDoc && !seenDocs.has(node.contentDocumentIndex)) {
+      if (inScope && childDoc && !seenDocs.has(node.contentDocumentIndex)) {
         seenDocs.add(node.contentDocumentIndex);
         const name = accessibleName(doc, node, role);
-        emit(indent, `iframe${name ? ` "${name}"` : ""} [url=${childDoc.url}]`);
-        renderDocument(childDoc, documents, options, out, refs, indent + 1, seenDocs);
+        emit(indent, `iframe${name ? ` "${name}"` : ""} [url=${childDoc.url}]`, node);
+        const [x, y, width, height] = node.bounds;
+        const childViewport = viewport ? {
+          x: Math.max(viewport.x, x) - x + childDoc.scrollX,
+          y: Math.max(viewport.y, y) - y + childDoc.scrollY,
+          width: Math.max(0, Math.min(viewport.x + viewport.width, x + width) - Math.max(viewport.x, x)),
+          height: Math.max(0, Math.min(viewport.y + viewport.height, y + height) - Math.max(viewport.y, y)),
+        } : null;
+        renderDocument(childDoc, documents, { ...options, viewport: childViewport }, out, refs, indent + 1, seenDocs);
         return;
       }
     }
@@ -331,7 +356,7 @@ function renderDocument(doc, documents, options, out, refs, depth, seenDocs) {
     if (shouldEmit) {
       const marks = [];
 
-      if (addressable) {
+      if (addressable && options.includeRefs !== false) {
         marks.push(`ref=${node.backendNodeId}`);
       }
       if (includeStableLocator) {
@@ -358,12 +383,12 @@ function renderDocument(doc, documents, options, out, refs, depth, seenDocs) {
       const heading = node.tag.match(/^h([1-6])$/);
       const label = heading ? `heading${heading[1]}` : role;
       const suffix = marks.length ? ` [${marks.join(", ")}]` : "";
-      emit(indent, `${label}${name ? ` "${name}"` : ""}${suffix}`);
+      emit(indent, `${label}${name ? ` "${name}"` : ""}${suffix}`, node);
 
       // A name-from-content node has already printed its whole subtree as its
       // name; recursing would repeat it. Containers must never take this path —
       // their children are where the refs live.
-      if (name && NAME_FROM_CONTENT.has(role) && subtreeText(doc, index) === name) {
+      if (name && NAME_FROM_CONTENT.has(role) && subtreeText(doc, index) === name && !hasInteractiveDescendant(index)) {
         return;
       }
     }
@@ -372,7 +397,7 @@ function renderDocument(doc, documents, options, out, refs, depth, seenDocs) {
     for (const child of doc.children.get(index) || []) walk(child, nextIndent);
   };
 
-  walk(0, depth);
+  walk(rootIndex, depth);
 }
 
 export function createSnapshotApi(cdp, { listTabs }) {
@@ -389,7 +414,7 @@ export function createSnapshotApi(cdp, { listTabs }) {
       const scope = options.scope ?? "full_page";
 
       let viewport = null;
-      if (scope === "only_within_viewport") {
+      if (scope === "only_within_viewport" || scope === "viewport") {
         const metrics = await cdp.call("Page.getLayoutMetrics", {}, sessionId);
         const visual = metrics.cssVisualViewport || metrics.visualViewport;
         if (visual) {
@@ -404,7 +429,7 @@ export function createSnapshotApi(cdp, { listTabs }) {
 
       const captured = await cdp.call(
         "DOMSnapshot.captureSnapshot",
-        { computedStyles: [], includeDOMRects: false, includePaintOrder: false },
+        { computedStyles: ["visibility"], includeDOMRects: false, includePaintOrder: false },
         sessionId,
       );
 
@@ -412,15 +437,39 @@ export function createSnapshotApi(cdp, { listTabs }) {
       const documents = (captured.documents || []).map((document) =>
         decodeDocument(document, strings),
       );
-      if (!documents.length) return { content: "", refs: [] };
+      if (!documents.length) return { content: "", refs: [], lines: [], scopedNodeIds: new Set(), topBackendNodeIds: [] };
 
+      let rootIndex = 0;
+      const hiddenByAncestor = node => {
+        for (let current = node; current; current = documents[0].nodes[current.parent]) {
+          if (current.attributes["aria-hidden"] === "true") return true;
+        }
+        return false;
+      };
+      if (scope === "main") {
+        const visible = node => {
+          return !hiddenByAncestor(node) && node.visibility !== "hidden" && node.visibility !== "collapse" && node.bounds?.[2] > 0 && node.bounds?.[3] > 0;
+        };
+        const mains = documents[0].nodes.filter(node => node.nodeType === 1 && roleOf(node) === "main" && visible(node));
+        if (mains.length !== 1) fail(mains.length ? "AMBIGUOUS_TARGET" : "TARGET_NOT_FOUND", "Main scope requires exactly one rendered main region. Use a full-page snapshot and an observed region locator.");
+        rootIndex = mains[0].index;
+      } else if (scope === "region") {
+        const root = documents[0].nodes.find(node => node.backendNodeId === options.rootBackendNodeId);
+        if (!root || hiddenByAncestor(root)) fail("TARGET_NOT_FOUND", "The observed region no longer exists or is hidden in the top document.");
+        rootIndex = root.index;
+      }
       const out = [];
       const refs = [];
+      const lines = [];
+      const scopedNodeIds = new Set();
       renderDocument(
         documents[0],
         documents,
         {
           viewport,
+          lines,
+          scopedNodeIds,
+          includeRefs: options.includeRefs ?? true,
           includeActionMarks: options.includeActionMarks ?? true,
           includeStableLocator: options.includeStableLocator ?? true,
         },
@@ -428,9 +477,14 @@ export function createSnapshotApi(cdp, { listTabs }) {
         refs,
         0,
         new Set([0]),
+        rootIndex,
       );
 
-      return { content: out.join("\n"), refs, topBackendNodeIds: documents[0].nodes.map((node) => node.backendNodeId) };
+      return {
+        content: out.join("\n"), refs, lines,
+        topBackendNodeIds: documents[0].nodes.map(node => node.backendNodeId),
+        topDocument: documents[0], scopedNodeIds,
+      };
     },
   };
 }

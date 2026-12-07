@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import fileSystem from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { bootstrap, discoverBrowser } from "./bootstrap.mjs";
@@ -101,3 +103,79 @@ test("a stopped browser allows a changed executable to enter new-launch validati
     await rm(root, { recursive: true, force: true });
   }
 });
+
+async function endpointReadFixture(t, readEndpoint) {
+  const root = await mkdtemp(join(tmpdir(), "paseo-ego-busy-port-test-"));
+  const endpointPath = join(root, "profile", "DevToolsActivePort");
+  const originalReadFile = fileSystem.readFile;
+  const mockedRead = t.mock.method(fileSystem, "readFile", (path, ...args) =>
+    path === endpointPath
+      ? readEndpoint(() => originalReadFile(path, ...args))
+      : originalReadFile(path, ...args),
+  );
+  syncBuiltinESMExports();
+  t.after(async () => {
+    mockedRead.mock.restore();
+    syncBuiltinESMExports();
+    await rm(root, { recursive: true, force: true });
+  });
+  return {
+    dataRoot: root,
+    browserExecutable: join(root, "missing-browser.exe"),
+  };
+}
+
+test("a temporarily busy DevToolsActivePort file is retried before startup continues", async (t) => {
+  let attempts = 0;
+  const payload = await endpointReadFixture(t, async (read) => {
+    if (++attempts === 1)
+      throw Object.assign(new Error("Chrome is writing its endpoint"), {
+        code: "EBUSY",
+      });
+    return read();
+  });
+  await assert.rejects(bootstrap(payload, new Control()), {
+    code: "BROWSER_NOT_FOUND",
+  });
+  assert.equal(attempts, 2);
+});
+
+test("busy endpoint retries remain bounded by the existing startup deadline", async (t) => {
+  let attempts = 0;
+  const control = new Control();
+  const reason = Object.assign(new Error("Original startup deadline"), {
+    code: "OPERATION_TIMEOUT",
+  });
+  let timer;
+  const payload = await endpointReadFixture(t, async () => {
+    if (++attempts === 1) timer = setTimeout(() => control.revoke(reason), 30);
+    throw Object.assign(new Error("Endpoint remains busy"), { code: "EBUSY" });
+  });
+  try {
+    await assert.rejects(
+      bootstrap(payload, control),
+      (error) => error === reason,
+    );
+    assert.equal(attempts, 1);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+for (const code of ["EACCES", "EPERM"]) {
+  test(`endpoint ${code} remains an error instead of being retried`, async (t) => {
+    let attempts = 0;
+    const permissionError = Object.assign(new Error("Endpoint access denied"), {
+      code,
+    });
+    const payload = await endpointReadFixture(t, async () => {
+      attempts++;
+      throw permissionError;
+    });
+    await assert.rejects(
+      bootstrap(payload, new Control()),
+      (error) => error === permissionError,
+    );
+    assert.equal(attempts, 1);
+  });
+}

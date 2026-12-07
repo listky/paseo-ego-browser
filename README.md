@@ -23,7 +23,7 @@ paseo plugin ls
 Windows 示例路径为 `E:/dev/paseo-ego-browser`。仓库发布后也可安装 Git 来源：
 
 ```sh
-paseo plugin install github:listky/paseo-ego-browser --ref v0.1.0
+paseo plugin install github:listky/paseo-ego-browser --ref v0.1.1
 ```
 
 项目不要求安装时下载浏览器，不使用 `postinstall`。运行时资产已嵌入服务端源码，安装包不依赖原始工作目录。
@@ -56,6 +56,45 @@ paseo plugin install github:listky/paseo-ego-browser --ref v0.1.0
 元素操作必须携带当前 `pageId`、`snapshotId`，并完整复制快照返回的 locator。支持唯一匹配的 CSS、角色和名称、精确文本、标签和 testId；不提供任意 JavaScript、裸 CDP、坐标或自动选第一个匹配项的工具。导航、写操作和继续后使用新快照。
 
 `actionState` 为 `not_started`、`completed` 或 `unknown`。取消可能发生在网页已收到动作之后；遇到 `unknown` 应先观察，不能自动重复提交。动作完成但快照失败时，单独报告观察错误。
+
+`ego_navigate` 和带 `url` 的 `ego_new_tab` 默认使用 `waitUntil: "domcontentloaded"`，正文解析及延迟脚本执行完成后即可返回，不要求图片等资源全部加载。如确实需要完整加载，可指定 `waitUntil: "load"`；该选项不会降级为等待正文。导航除监听生命周期事件外，还会核对本次导航的顶层文档身份并读取就绪状态；`interactive` 状态须同时确认 `DOMContentLoaded` 已开始，不能仅凭 URL 变化或旧页面已经加载完成就判定成功。
+
+导航返回 `data.navigation: {status, waitUntil, committed, timeoutMs}`，其中 `status` 为 `ready` 或 `timed_out`，`timeoutMs` 是为快照预留时间后的实际等待预算。就绪超时返回 `NAVIGATION_TIMEOUT`，并尽可能附带当前快照。`committed: true` 表示已确认本次导航提交，保留 `actionState: "completed"`；已经发送但无法确认提交时为 `committed: false`、`actionState: "unknown"`。这两种情况都应先查看快照或调用 `ego_snapshot`，**不能为了修复等待超时而重复导航或新建标签页**。整次调用超时、取消和导航发送前失败仍保留各自的错误及动作状态。
+
+`ego_click` 可选传入 `waitFor`，等目标内容出现后再返回快照。例如，点击目标仍需复制当前快照中的定位器，等待目标可以是尚未出现的搜索框：
+
+```json
+{
+  "pageId": "returned-page-id",
+  "snapshotId": "returned-snapshot-id",
+  "locator": { "kind": "role", "role": "link", "name": "Repositories 34" },
+  "waitFor": {
+    "kind": "element",
+    "locator": {
+      "kind": "role",
+      "role": "searchbox",
+      "name": "Find a repository…"
+    },
+    "state": "visible"
+  },
+  "waitTimeoutMs": 5000
+}
+```
+
+示例中的点击定位器和搜索框角色、名称取决于实际页面。`waitFor` 也支持 `{ "kind": "url", "value": "?tab=repositories", "match": "contains" }`；URL 变化不能保证正文已加载。元素状态支持 `attached`、`detached`、`visible`、`hidden`。等待条件只用于读取，不会授权后续操作该目标。
+
+`waitTimeoutMs` 默认 5000 毫秒，受整个调用的 `timeoutMs` 约束，并为返回快照预留时间。正常等待结束会返回 `data.wait.status: "satisfied"`。目标等待超时则返回 `WAIT_TIMEOUT`、`actionState: "completed"` 和 `data.wait.status: "timed_out"`，并尽可能附带当前快照；**点击已执行，不能因等待超时重试点击**。整个调用超时或取消仍使用原有错误码和动作状态。不传 `waitFor` 保留立即观察的行为。
+
+`ego_snapshot` 支持以下范围；先选择范围，再应用长度限制：
+
+| `scope`             | 范围                                                   |
+| ------------------- | ------------------------------------------------------ |
+| `full_page`（默认） | 整页                                                   |
+| `main`              | 唯一的主内容区域                                       |
+| `viewport`          | 当前可见视口                                           |
+| `region`            | 已观察区域；同时传入当前 `snapshotId` 和完整 `locator` |
+
+快照正文在对应节点旁标注结构化 `locator`、`matchCount` 和 `unique`。唯一定位器仍保留在 `candidates` 中，可直接复制使用；非唯一定位器只是提示，不能执行操作。唯一性按整个顶层文档计算，缩小快照范围不会让原本重复的目标变成唯一目标。`truncated` 和 `truncation` 会说明正文、候选是否被截断及省略数量，正文也会提示截断；可进一步缩小范围后重新读取。
 
 ## 设置与存储
 

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { WorkerRunner, type WorkerIdentity } from "./worker-runner";
 
 const program = `
+import {existsSync, writeFileSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 const identity = process.argv[process.argv.indexOf('--identity') + 1];
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
@@ -14,13 +15,22 @@ const input = createInterface({input:process.stdin});
 let request;
 input.on('line', line => {
   const message = JSON.parse(line);
-  if (message.type === 'cancel' && request?.payload.mode === 'cooperative') {
+  if (message.type === 'cancel' && ['cooperative', 'runtime-timeout'].includes(request?.payload.mode)) {
     send({v:1,type:'result',requestId:request.requestId,nonce:request.nonce,ok:false,actionState:'unknown',error:{code:'CANCELED',message:'Stopped'},cleanup:{inputReleased:true}});
     process.exit(0);
   }
   if (message.type !== 'run') return;
   request = message;
   const result = {v:1,type:'result',requestId:message.requestId,nonce:message.nonce,ok:true,actionState:'completed',data:{mode:message.payload.mode,hasInjection:!!process.env.NODE_OPTIONS}};
+  if (message.payload.mode === 'runtime-timeout') {
+    writeFileSync(message.payload.startedPath, '');
+    setInterval(() => {
+      if (!existsSync(message.payload.releasePath)) return;
+      send({...result,ok:false,error:{code:'OPERATION_TIMEOUT',message:'Operation deadline reached'},cleanup:{inputReleased:true}});
+      process.exit(0);
+    }, 10);
+    return;
+  }
   if (message.payload.mode === 'hang' || message.payload.mode === 'cooperative') return;
   if (message.payload.mode === 'overflow') {process.stdout.write('x'.repeat(1048577)); return;}
   if (message.payload.mode === 'wrong-id') result.requestId = 'other';
@@ -163,4 +173,43 @@ test("cooperative cancellation preserves the runtime's input cleanup outcome", a
   assert.equal(result.actionState, "unknown");
   assert.equal(result.error?.code, "CANCELED");
   assert.equal(result.cleanup?.inputReleased, true);
+});
+
+test("maximum operation budget retains the worker's timeout result during cleanup grace", async (t) => {
+  const runner = await fixture(t);
+  const directory = await mkdtemp(join(tmpdir(), "paseo-runner-deadline-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const startedPath = join(directory, "started");
+  const releasePath = join(directory, "release");
+  const realSetTimeout = setTimeout;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const pending = runner.run(
+      "worker",
+      { mode: "runtime-timeout", startedPath, releasePath },
+      { timeoutMs: 62_000 },
+    );
+    // Wait for the actual grant without advancing the parent's virtual clock.
+    const readyDeadline = Date.now() + 5_000;
+    while (
+      !(await access(startedPath).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      assert.ok(Date.now() < readyDeadline, "worker must receive the grant");
+      await new Promise((resolve) => realSetTimeout(resolve, 10));
+    }
+    // The browser's own 60s deadline expires first. Release its result only
+    // after crossing that boundary, so a premature parent cancel wins the race.
+    t.mock.timers.tick(60_000);
+    await writeFile(releasePath, "");
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "OPERATION_TIMEOUT");
+    assert.equal(result.actionState, "completed");
+    assert.equal(result.cleanup?.inputReleased, true);
+  } finally {
+    t.mock.timers.reset();
+  }
 });

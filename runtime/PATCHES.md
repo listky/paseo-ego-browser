@@ -28,9 +28,32 @@ Local changes:
   to the same document. These IDs are never exposed as action references.
 - Disable stable-locator marks in rendered snapshots and remove raw refs in
   the public snapshot adapter. Produce validated structured candidates instead.
+- Expose internal line-to-node metadata for inline structured locators, preserve
+  nested links in named headings, and filter main/observed-region/viewport scopes
+  before applying public output budgets. Report truncation explicitly.
 
 All other runtime modules are original MIT code. They provide the bounded
 JSON Lines worker/bootstrap protocol, a connect-only CDP transport, persistent
 managed browser startup, strict single-node actions, and explicit cancellation.
 They intentionally do not import the old harness, whose implicit target
 selection, session retry and synthetic input fallback conflict with this plugin.
+
+Navigation readiness is implemented in the original `navigation.mjs` module.
+It defaults to DOMContentLoaded while preserving explicit full-load waits,
+checks lifecycle events against the fixed session/top frame/loader, and falls
+back to document-identity-checked readyState and Navigation Timing reads.
+Interactive documents still running deferred scripts do not satisfy
+DOMContentLoaded. Readiness timeouts preserve confirmed commit state and return
+`NAVIGATION_TIMEOUT` with any available observation, without replaying navigation
+or creating another tab. The wait reserves time for that observation.
+
+These changes address two confirmed defects in the previous implementation:
+navigation readiness depended exclusively on receiving the expected lifecycle
+notification, and the parent runner's 60-second cap discarded the controller's
+two-second reporting margin at the runtime's maximum timeout. The former had no
+fallback for an already-ready document; the latter could replace the runtime's
+timeout result with cancellation. The parent ceiling is now 62 seconds while
+the runtime operation limit remains 60 seconds. A delayed-resource regression
+test demonstrates one failure pattern, but does not establish slow images as
+the cause of an online failure; missing lifecycle events and changing document
+identities require evidence from the affected navigation.

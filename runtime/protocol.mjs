@@ -8,6 +8,7 @@ export class Control {
   reason;
   abort = new AbortController();
   cleanup = { inputReleased: true };
+  deadline = Infinity;
   assert() {
     if (this.revoked) throw this.reason;
   }
@@ -129,6 +130,7 @@ export async function serve(
       60_000,
       Math.max(100, Number(value.payload.timeoutMs) || 30_000),
     );
+    control.deadline = performance.now() + timeout;
     timer = setTimeout(
       () =>
         control.revoke(

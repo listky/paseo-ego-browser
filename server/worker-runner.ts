@@ -225,7 +225,9 @@ export class WorkerRunner {
               granted ? "unknown" : "not_started",
             ),
           ),
-        Math.min(options.timeoutMs ?? 30_000, 60_000),
+        // The controller adds two seconds to the runtime's 60s operation
+        // budget so it can report its own timeout and finish input cleanup.
+        Math.min(options.timeoutMs ?? 30_000, 62_000),
       );
       signal?.addEventListener("abort", abort, { once: true });
 

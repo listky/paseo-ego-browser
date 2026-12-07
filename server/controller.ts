@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   LocatorSchema,
   OperationSchemas,
+  SnapshotScopeSchema,
   type BrowserOperation,
   type BrowserResult,
   type Locator,
@@ -44,9 +45,23 @@ const SnapshotSchema = z.object({
   document: z.object({ frameId: z.string(), loaderId: z.string() }),
   text: z.string(),
   candidates: z.array(
-    z.object({ locator: LocatorSchema, description: z.string() }),
+    z.object({
+      locator: LocatorSchema,
+      description: z.string(),
+      matchCount: z.number().int().positive().optional(),
+      unique: z.boolean().optional(),
+    }),
   ),
   truncated: z.boolean(),
+  scope: SnapshotScopeSchema.optional(),
+  truncation: z
+    .object({
+      text: z.boolean(),
+      candidates: z.boolean(),
+      omittedLines: z.number().int().nonnegative(),
+      omittedCandidates: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 type Snapshot = z.infer<typeof SnapshotSchema>;
 type SavedSnapshot = {
@@ -544,7 +559,10 @@ export class BrowserController {
     const normalized = JSON.stringify(LocatorSchema.parse(locator));
     if (
       !saved.snapshot.candidates.some(
-        (candidate) => JSON.stringify(candidate.locator) === normalized,
+        (candidate) =>
+          candidate.unique !== false &&
+          (candidate.matchCount === undefined || candidate.matchCount === 1) &&
+          JSON.stringify(candidate.locator) === normalized,
       )
     ) {
       throw new BrowserError(
@@ -580,8 +598,16 @@ export class BrowserController {
         snapshotId: saved.snapshotId,
       };
     }
+    const waitTimedOut =
+      result.ok &&
+      result.actionState === "completed" &&
+      data.actionCompleted === true &&
+      (data.wait as { status?: string } | undefined)?.status === "timed_out";
+    const navigation = data.navigation as
+      { status?: string; committed?: boolean; waitUntil?: string } | undefined;
+    const navigationTimedOut = result.ok && navigation?.status === "timed_out";
     return {
-      ok: result.ok,
+      ok: result.ok && !waitTimedOut && !navigationTimedOut,
       actionState: result.actionState,
       requestId,
       pageId: page.pageId,
@@ -589,7 +615,30 @@ export class BrowserController {
         ? { snapshotId: saved.snapshotId, truncated: saved.snapshot.truncated }
         : {}),
       ...(Object.keys(data).length ? { data } : {}),
-      ...(result.error ? { error: result.error } : {}),
+      ...(navigationTimedOut
+        ? {
+            error: {
+              code: "NAVIGATION_TIMEOUT",
+              message: navigation.committed
+                ? `Navigation committed, but the requested ${navigation.waitUntil} state did not arrive before the deadline.`
+                : "Navigation was sent, but its commit and requested readiness could not be confirmed before the deadline.",
+              nextStep:
+                "Inspect the returned snapshot or call ego_snapshot. Do not repeat navigation or create another tab solely to repair the wait.",
+            },
+          }
+        : waitTimedOut
+          ? {
+              error: {
+                code: "WAIT_TIMEOUT",
+                message:
+                  "The click completed, but the requested post-click condition did not appear before the wait deadline.",
+                nextStep:
+                  "Do not repeat the click. Inspect the returned snapshot or call ego_snapshot to observe the page again.",
+              },
+            }
+          : result.error
+            ? { error: result.error }
+            : {}),
     };
   }
 

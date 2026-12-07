@@ -26,6 +26,30 @@ test("navigation accepts development URLs and rejects executable protocols and e
     assert.equal(HttpUrlSchema.safeParse(url).success, false);
 });
 
+test("navigation readiness is available for both existing and newly created pages", () => {
+  for (const operation of ["navigate", "new_tab"] as const) {
+    for (const waitUntil of [undefined, "load", "domcontentloaded"])
+      assert.equal(
+        OperationSchemas[operation].safeParse({
+          url: "https://example.com",
+          waitUntil,
+        }).success,
+        true,
+      );
+    assert.equal(
+      OperationSchemas[operation].safeParse({
+        url: "https://example.com",
+        waitUntil: "networkidle",
+      }).success,
+      false,
+    );
+  }
+  assert.equal(
+    OperationSchemas.new_tab.safeParse({ waitUntil: "load" }).success,
+    false,
+  );
+});
+
 test("action schemas require observed snapshots and reject arbitrary identity or raw references", () => {
   const valid = {
     pageId: "page-1",
@@ -82,6 +106,46 @@ test("wait validates mutually exclusive conditions and requires a snapshot for e
     }).success,
     false,
   );
+});
+
+test("click postconditions may describe new content without weakening the action target", () => {
+  const click = {
+    snapshotId: "observed",
+    locator: { kind: "text", text: "Repositories 34" },
+    waitFor: {
+      kind: "element",
+      locator: { kind: "role", role: "searchbox", name: "Find a repository…" },
+      state: "visible",
+    },
+    waitTimeoutMs: 1000,
+  };
+  assert.equal(OperationSchemas.click.safeParse(click).success, true);
+  for (const input of [
+    { ...click, snapshotId: undefined },
+    { ...click, waitFor: undefined },
+    { ...click, waitTimeoutMs: 0 },
+    { ...click, waitTimeoutMs: 60_001 },
+    { ...click, waitFor: { ...click.waitFor, state: "ready" } },
+  ])
+    assert.equal(OperationSchemas.click.safeParse(input).success, false);
+});
+
+test("scoped snapshots require observed region targets only when selecting a region", () => {
+  for (const scope of [undefined, "full_page", "main", "viewport"])
+    assert.equal(OperationSchemas.snapshot.safeParse({ scope }).success, true);
+  const region = {
+    scope: "region",
+    snapshotId: "observed",
+    locator: { kind: "css", selector: "#results" },
+  };
+  assert.equal(OperationSchemas.snapshot.safeParse(region).success, true);
+  for (const input of [
+    { ...region, locator: undefined },
+    { ...region, snapshotId: undefined },
+    { ...region, scope: "main" },
+    { scope: "unknown" },
+  ])
+    assert.equal(OperationSchemas.snapshot.safeParse(input).success, false);
 });
 
 test("settings have complete bounded defaults and explicit paths cannot be relative", () => {
