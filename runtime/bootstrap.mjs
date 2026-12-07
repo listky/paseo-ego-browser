@@ -115,18 +115,26 @@ export async function discoverBrowser(
   );
 }
 
-async function activeEndpoint(profileDir, signal) {
+async function activeEndpoint(profileDir, signal, diagnostics) {
   let lines;
+  diagnostics.endpoint = "reading";
+  diagnostics.busyReads = 0;
   while (true) {
     signal.throwIfAborted();
     try {
       lines = (await readFile(join(profileDir, "DevToolsActivePort"), "utf8"))
         .trim()
         .split(/\r?\n/);
+      diagnostics.endpoint = "readable";
       break;
     } catch (error) {
-      if (error.code === "ENOENT") return null;
+      if (error.code === "ENOENT") {
+        diagnostics.endpoint = "missing";
+        return null;
+      }
       if (error.code !== "EBUSY") throw error;
+      diagnostics.endpoint = "EBUSY";
+      diagnostics.busyReads++;
       // Chrome can briefly lock this file while writing its endpoint on
       // Windows. Keep the original startup deadline and permission errors.
       await delay(100, undefined, { signal }).catch((delayError) => {
@@ -138,15 +146,22 @@ async function activeEndpoint(profileDir, signal) {
   const browserId = /^\/devtools\/browser\/([A-Za-z0-9-]+)$/.exec(
     lines[1] || "",
   )?.[1];
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !browserId)
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !browserId) {
+    diagnostics.endpoint = "incomplete";
     return null;
+  }
   try {
+    diagnostics.endpoint = "probing version";
     const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      diagnostics.endpoint = `version HTTP ${response.status}`;
+      return null;
+    }
     const data = await response.json();
     validateEndpoint(data.webSocketDebuggerUrl, browserId);
+    diagnostics.endpoint = "verified";
     return {
       wsUrl: data.webSocketDebuggerUrl,
       browserId,
@@ -154,11 +169,18 @@ async function activeEndpoint(profileDir, signal) {
     };
   } catch (error) {
     if (signal.aborted) throw signal.reason;
+    diagnostics.endpoint = "version unavailable";
     return null;
   }
 }
 
-async function verifyIdentity(identity, profileDir, executable, control) {
+async function verifyIdentity(
+  identity,
+  profileDir,
+  executable,
+  control,
+  diagnostics,
+) {
   if (
     identity.profileDir !== profileDir ||
     typeof identity.generation !== "string" ||
@@ -173,7 +195,11 @@ async function verifyIdentity(identity, profileDir, executable, control) {
       "BROWSER_CONFIG_CHANGED",
       "Stop the managed browser before changing its executable.",
     );
-  const endpoint = await activeEndpoint(profileDir, control.abort.signal);
+  const endpoint = await activeEndpoint(
+    profileDir,
+    control.abort.signal,
+    diagnostics,
+  );
   if (
     !endpoint ||
     endpoint.browserId !== identity.browserId ||
@@ -183,8 +209,10 @@ async function verifyIdentity(identity, profileDir, executable, control) {
       "BROWSER_IDENTITY_UNKNOWN",
       "A recorded browser process is alive but its endpoint cannot be verified.",
     );
+  diagnostics.endpoint = "connecting to CDP";
   const cdp = await connectBrowser(identity, control, { management: true });
   try {
+    diagnostics.endpoint = "checking launch arguments";
     const command = await cdp.call("Browser.getBrowserCommandLine");
     if (!command.arguments?.includes(`--user-data-dir=${profileDir}`))
       fail(
@@ -244,16 +272,19 @@ export async function bootstrap(payload, control) {
   await lock.writeFile(
     JSON.stringify({ pid: process.pid, identity: randomUUID() }),
   );
+  const diagnostics = { phase: "reading saved browser identity" };
   try {
     control.assert();
     const statePath = join(dataRoot, "browser.json");
     const old = await jsonFile(statePath);
     if (old) {
+      diagnostics.phase = "verifying the recorded browser";
       const verified = await verifyIdentity(
         old,
         profileDir,
         payload.browserExecutable,
         control,
+        diagnostics,
       );
       if (verified) {
         control.completed();
@@ -263,7 +294,12 @@ export async function bootstrap(payload, control) {
     const startingPath = join(dataRoot, "browser-starting.json");
     const starting = await jsonFile(startingPath);
     if (starting && alive(starting.pid)) {
-      const endpoint = await activeEndpoint(profileDir, control.abort.signal);
+      diagnostics.phase = "recovering an incomplete browser launch";
+      const endpoint = await activeEndpoint(
+        profileDir,
+        control.abort.signal,
+        diagnostics,
+      );
       if (!endpoint || starting.profileDir !== profileDir)
         fail(
           "BROWSER_IDENTITY_UNKNOWN",
@@ -275,20 +311,24 @@ export async function bootstrap(payload, control) {
         profileDir,
         payload.browserExecutable,
         control,
+        diagnostics,
       );
       await atomicJson(statePath, restored);
       await unlink(startingPath).catch(() => {});
       control.completed();
       return restored;
     }
-    if (await activeEndpoint(profileDir, control.abort.signal))
+    diagnostics.phase = "checking the profile before launch";
+    if (await activeEndpoint(profileDir, control.abort.signal, diagnostics))
       fail(
         "BROWSER_IDENTITY_UNKNOWN",
         "The managed profile has a live endpoint without a provable launch identity.",
       );
+    diagnostics.phase = "finding the browser executable";
     const executable = await discoverBrowser(payload.browserExecutable);
     const generation = randomUUID();
     const startedAt = new Date().toISOString();
+    diagnostics.phase = "launching the browser process";
     const child = spawn(
       executable,
       [
@@ -317,6 +357,7 @@ export async function bootstrap(payload, control) {
         "The configured browser could not be launched.",
       );
     child.unref();
+    diagnostics.childPid = child.pid;
     control.dispatched();
     const identity = {
       pid: child.pid,
@@ -327,11 +368,23 @@ export async function bootstrap(payload, control) {
     };
     await atomicJson(startingPath, identity);
     while (true) {
+      diagnostics.phase = "waiting for the launched browser endpoint";
       control.assert();
-      const endpoint = await activeEndpoint(profileDir, control.abort.signal);
+      const endpoint = await activeEndpoint(
+        profileDir,
+        control.abort.signal,
+        diagnostics,
+      );
       if (endpoint) {
         const complete = { ...identity, ...endpoint };
-        await verifyIdentity(complete, profileDir, executable, control);
+        diagnostics.phase = "verifying the launched browser identity";
+        await verifyIdentity(
+          complete,
+          profileDir,
+          executable,
+          control,
+          diagnostics,
+        );
         await atomicJson(statePath, complete);
         await unlink(startingPath).catch(() => {});
         control.completed();
@@ -344,6 +397,27 @@ export async function bootstrap(payload, control) {
         );
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
     }
+  } catch (error) {
+    if (control.revoked && control.reason?.code === "OPERATION_TIMEOUT") {
+      const details = [`Startup phase: ${diagnostics.phase}`];
+      if (diagnostics.endpoint)
+        details.push(`DevToolsActivePort: ${diagnostics.endpoint}`);
+      if (diagnostics.endpoint === "EBUSY")
+        details.push(`busy reads: ${diagnostics.busyReads}`);
+      if (diagnostics.childPid) {
+        let childAlive = "unknown";
+        try {
+          childAlive = String(alive(diagnostics.childPid));
+        } catch {
+          // Diagnostics must never replace the original startup failure.
+        }
+        details.push(`browser process alive: ${childAlive}`);
+      }
+      // serve() reports the original revocation reason. Enrich that same error
+      // so timeout code and action state survive without exposing profile URLs.
+      control.reason.message += ` ${details.join("; ")}.`;
+    }
+    throw error;
   } finally {
     await lock.close();
     await unlink(lockPath).catch(() => {});

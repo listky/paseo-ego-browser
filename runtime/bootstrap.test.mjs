@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import fileSystem from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -8,6 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { bootstrap, discoverBrowser } from "./bootstrap.mjs";
 import { Control } from "./protocol.mjs";
+import { RuntimeError, publicError } from "./errors.mjs";
 
 test("explicit invalid browser path does not fall back to another installed browser", async () => {
   await assert.rejects(
@@ -159,6 +162,86 @@ test("busy endpoint retries remain bounded by the existing startup deadline", as
     assert.equal(attempts, 1);
   } finally {
     clearTimeout(timer);
+  }
+});
+
+test("a busy stopped profile reports preflight timeout details on the original reason", async (t) => {
+  const control = new Control();
+  const reason = new RuntimeError(
+    "OPERATION_TIMEOUT",
+    "Startup deadline reached.",
+  );
+  let timer;
+  const payload = await endpointReadFixture(t, async () => {
+    timer ??= setTimeout(() => control.revoke(reason), 30);
+    throw Object.assign(new Error("Old endpoint remains busy"), {
+      code: "EBUSY",
+    });
+  });
+  const exited = spawnSync(process.execPath, ["-e", ""], { windowsHide: true });
+  assert.equal(exited.status, 0);
+  await writeFile(
+    join(payload.dataRoot, "browser.json"),
+    JSON.stringify({
+      pid: exited.pid,
+      profileDir: join(payload.dataRoot, "profile"),
+      executable: process.execPath,
+      generation: "old-generation",
+    }),
+  );
+  try {
+    await assert.rejects(
+      bootstrap(payload, control),
+      (error) => error === reason,
+    );
+    assert.equal(control.actionState, "not_started");
+    assert.equal(publicError(control.reason).code, "OPERATION_TIMEOUT");
+    assert.match(
+      publicError(control.reason).message,
+      /checking the profile before launch/u,
+    );
+    assert.match(reason.message, /DevToolsActivePort: EBUSY; busy reads: 1/u);
+    assert.ok(!reason.message.includes(payload.dataRoot));
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("a launched browser endpoint timeout reports its stage and process state", async (t) => {
+  const control = new Control();
+  const reason = new RuntimeError(
+    "OPERATION_TIMEOUT",
+    "Startup deadline reached.",
+  );
+  const payload = await endpointReadFixture(t, (read) => read());
+  payload.browserExecutable = process.execPath;
+  let timer;
+  const mockedSpawn = t.mock.method(childProcess, "spawn", () => {
+    const child = new EventEmitter();
+    child.pid = process.pid;
+    child.unref = () => {};
+    setImmediate(() => {
+      child.emit("spawn");
+      timer = setTimeout(() => control.revoke(reason), 30);
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(
+      bootstrap(payload, control),
+      (error) => error === reason,
+    );
+    assert.equal(control.actionState, "unknown");
+    assert.equal(publicError(control.reason).code, "OPERATION_TIMEOUT");
+    assert.match(reason.message, /waiting for the launched browser endpoint/u);
+    assert.match(reason.message, /DevToolsActivePort: missing/u);
+    assert.match(reason.message, /browser process alive: true/u);
+    assert.ok(!reason.message.includes(payload.dataRoot));
+  } finally {
+    clearTimeout(timer);
+    mockedSpawn.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 

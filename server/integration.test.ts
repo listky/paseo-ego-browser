@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { BrowserController } from "./controller";
 import { processAlive } from "./root-lease";
 import { BrowserSettingsSchema } from "../shared/settings";
@@ -37,6 +46,80 @@ function target(result: BrowserResult, value: Locator) {
     snapshotId: result.snapshotId,
     locator: value,
   };
+}
+
+async function browserFailureContext(root: string): Promise<unknown> {
+  const files = await Promise.all(
+    ["browser.json", "browser-starting.json", "profile/DevToolsActivePort"].map(
+      async (file) => {
+        try {
+          const content = await readFile(path.join(root, file), "utf8");
+          const metadata = await stat(path.join(root, file));
+          const value = file.endsWith(".json") ? JSON.parse(content) : content;
+          return {
+            file,
+            modifiedAt: metadata.mtime.toISOString(),
+            value,
+            ...(typeof value === "object" && value?.pid
+              ? { processAlive: processAlive(value.pid) }
+              : {}),
+          };
+        } catch (error) {
+          return { file, error: (error as NodeJS.ErrnoException).code };
+        }
+      },
+    ),
+  );
+  let endpoint: unknown;
+  const portFile = files.find(
+    ({ file }) => file === "profile/DevToolsActivePort",
+  );
+  if (portFile && "value" in portFile && typeof portFile.value === "string") {
+    const [port, browserPath] = portFile.value.trim().split(/\r?\n/u);
+    if (/^\d+$/u.test(port) && Number(port) > 0 && Number(port) <= 65535) {
+      const probe = new AbortController();
+      const timer = setTimeout(() => probe.abort(), 750);
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+          signal: probe.signal,
+        });
+        endpoint = {
+          expectedBrowserPath: browserPath,
+          status: response.status,
+          value: await response.json(),
+        };
+      } catch (error) {
+        endpoint = { error: (error as Error).message };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+  let profileProcesses: unknown;
+  if (process.platform === "win32") {
+    try {
+      const { stdout } = await promisify(execFile)(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          "@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:PASEO_TEST_PROFILE) } | Select-Object ProcessId,ParentProcessId,Name) | ConvertTo-Json -Compress",
+        ],
+        {
+          env: {
+            ...process.env,
+            PASEO_TEST_PROFILE: path.join(root, "profile"),
+          },
+          timeout: 3000,
+          windowsHide: true,
+        },
+      );
+      profileProcesses = JSON.parse(stdout || "[]");
+    } catch (error) {
+      profileProcesses = { error: (error as Error).message };
+    }
+  }
+  return { root, files, endpoint, profileProcesses };
 }
 
 async function closeTestBrowser(root: string): Promise<void> {
@@ -484,6 +567,8 @@ test(
           const result = await controller.execute("agent-a", "snapshot", {
             pageId: a.pageId,
           });
+          if (result.error?.code !== "SESSION_LOST")
+            suite.diagnostic(JSON.stringify(await browserFailureContext(root)));
           assert.equal(
             result.error?.code,
             "SESSION_LOST",
@@ -510,11 +595,12 @@ test(
           await controller.dispose();
           browserExecutable = edgePath;
           controller = new BrowserController(settings, { dataRoot: root });
-          succeeded(
-            await controller.execute("edge-agent", "navigate", {
-              url: `${url}/edge`,
-            }),
-          );
+          const result = await controller.execute("edge-agent", "navigate", {
+            url: `${url}/edge`,
+          });
+          if (!result.ok)
+            suite.diagnostic(JSON.stringify(await browserFailureContext(root)));
+          succeeded(result);
           const identity = JSON.parse(
             await readFile(path.join(root, "browser.json"), "utf8"),
           );
