@@ -1,6 +1,7 @@
 import {
   useAgent,
   useRpc,
+  useTranslation,
   type PluginAgentPanelProps,
   type PluginSurfaceProps,
 } from "@getpaseo/plugin/client";
@@ -14,6 +15,7 @@ import {
   type SessionSummary,
 } from "../shared/browser";
 import { handoffRpc, resumeRpc, statusRpc } from "../shared/rpc";
+import { controlMessages } from "./control-translations";
 
 export type Theme = PluginSurfaceProps["theme"];
 
@@ -69,6 +71,7 @@ function ResultNotice({
   result?: BrowserResult;
   theme: Theme;
 }) {
+  const { t } = useTranslation(controlMessages);
   if (!result) return null;
   const lastOperation = result.data?.lastOperation;
   const inputUnconfirmed =
@@ -79,13 +82,11 @@ function ResultNotice({
   const handoffMessage =
     result.ok && result.data?.state === "paused"
       ? inputUnconfirmed
-        ? "浏览器操作进程已停止，但尚未确认按键和鼠标按钮均已释放。请先检查是否仍有按键或鼠标按钮处于按下状态，再手动操作窗口。已发送的动作和网页脚本仍可能继续完成。"
-        : "浏览器操作进程已停止，可以手动操作此任务的页面。已发送的动作和网页脚本仍可能继续完成。"
+        ? t("handoffUnconfirmed")
+        : t("handoffReady")
       : null;
   const emptyResumeMessage =
-    result.ok && result.data?.state === "ready"
-      ? "此空间已允许继续操作。请让 Agent 明确创建新页面。"
-      : null;
+    result.ok && result.data?.state === "ready" ? t("emptyResume") : null;
   return (
     <Text
       accessibilityLiveRegion="polite"
@@ -102,23 +103,12 @@ function ResultNotice({
           emptyResumeMessage ??
           (typeof result.data?.message === "string"
             ? result.data.message
-            : "操作已完成，状态已刷新。"))
-        : `${result.error?.message ?? "操作未完成"}${result.error?.nextStep ? ` ${result.error.nextStep}` : ""}`}
-      {result.actionState === "unknown"
-        ? " 最后一个动作可能已经发生，请先观察页面。"
-        : ""}
+            : t("complete")))
+        : `${result.error?.message ?? t("incomplete")}${result.error?.nextStep ? ` ${result.error.nextStep}` : ""}`}
+      {result.actionState === "unknown" ? ` ${t("actionUnknown")}` : ""}
     </Text>
   );
 }
-
-const states: Record<string, string> = {
-  ready: "可继续自动操作",
-  running: "正在操作",
-  paused: "已暂停，可手动操作",
-  pausing: "正在停止，请稍候",
-  blocked: "停止或恢复失败",
-  lost: "浏览器或页面已丢失",
-};
 
 function AgentControls({
   session,
@@ -129,6 +119,7 @@ function AgentControls({
   theme: Theme;
   hostId: string;
 }) {
+  const { t } = useTranslation(controlMessages);
   const agentTitle = useAgent(session.agentId, (agent) => agent.title);
   const handoff = useRpc(handoffRpc);
   const resume = useRpc(resumeRpc);
@@ -152,6 +143,10 @@ function AgentControls({
         ? selected
         : "";
   const canResume = session.state === "paused";
+  const stateMessages = controlMessages.resources.en.state;
+  const state = Object.hasOwn(stateMessages, session.state)
+    ? t(`state.${session.state as keyof typeof stateMessages}`)
+    : session.state;
 
   return (
     <View
@@ -171,10 +166,10 @@ function AgentControls({
           color: theme.colors.foreground,
         }}
       >
-        {agentTitle || `Agent ${session.agentId.slice(0, 12)}`}
+        {agentTitle || t("agentName", { id: session.agentId.slice(0, 12) })}
       </Text>
       <Text selectable style={{ color: theme.colors.foregroundMuted }}>
-        {states[session.state] ?? session.state} · {session.pages.length} 个页面
+        {state} · {t("pageCount", { count: session.pages.length })}
       </Text>
       {session.pages.map((page) => {
         const checked = selectedPage === page.pageId;
@@ -183,7 +178,9 @@ function AgentControls({
             key={page.pageId}
             accessibilityRole="radio"
             accessibilityState={{ checked }}
-            accessibilityLabel={`选择页面 ${page.title || page.pageId}`}
+            accessibilityLabel={t("selectPage", {
+              page: page.title || page.pageId,
+            })}
             onPress={() => setSelected(page.pageId)}
             style={{
               padding: 12,
@@ -198,8 +195,10 @@ function AgentControls({
           >
             <Text style={{ color: theme.colors.foreground }}>
               {checked ? "● " : "○ "}
-              {page.title || "未命名页面"}
-              {session.defaultPageId === page.pageId ? " · 当前任务页" : ""}
+              {page.title || t("untitledPage")}
+              {session.defaultPageId === page.pageId
+                ? ` · ${t("currentPage")}`
+                : ""}
             </Text>
             <Text
               numberOfLines={2}
@@ -213,14 +212,12 @@ function AgentControls({
       })}
       {session.pages.length === 0 && (
         <Text style={{ color: theme.colors.foregroundMuted }}>
-          {canResume
-            ? "此空间没有管理页面。先继续，再让 Agent 明确创建新页面。"
-            : "此空间没有管理页面。可让 Agent 明确创建新页面。"}
+          {t(canResume ? "noPagesPaused" : "noPages")}
         </Text>
       )}
       {session.pages.length > 1 && canResume && !selectedPage && (
         <Text style={{ color: theme.colors.foregroundMuted }}>
-          选择你刚刚操作的页面，再继续。
+          {t("selectBeforeResume")}
         </Text>
       )}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
@@ -228,8 +225,8 @@ function AgentControls({
           theme={theme}
           label={
             pauseAction.isPending || session.state === "pausing"
-              ? "正在停止…"
-              : "暂停浏览器操作"
+              ? t("pausing")
+              : t("pause")
           }
           secondary
           disabled={
@@ -247,10 +244,10 @@ function AgentControls({
           theme={theme}
           label={
             resumeAction.isPending
-              ? "正在继续…"
+              ? t("resuming")
               : session.pages.length === 0
-                ? "继续并允许创建页面"
-                : "已完成，继续所选页面"
+                ? t("resumeEmpty")
+                : t("resume")
           }
           disabled={
             !canResume ||
@@ -267,17 +264,24 @@ function AgentControls({
       <ResultNotice theme={theme} result={resumeAction.data} />
       {(pauseAction.error || resumeAction.error) && (
         <Text style={{ color: theme.colors.statusDanger }}>
-          无法连接主机。操作结果尚未确认，请刷新状态。
+          {t("connectionError")}
         </Text>
       )}
     </View>
   );
 }
 
-function describeDiagnostic(value: unknown): string {
+type DiagnosticLabel =
+  `diagnostic.${keyof typeof controlMessages.resources.en.diagnostic}`;
+
+function describeDiagnostic(
+  value: unknown,
+  t: (key: DiagnosticLabel) => string,
+): string {
   if (typeof value === "string") return value;
-  if (typeof value === "boolean") return value ? "可用" : "不可用";
-  if (!value || typeof value !== "object") return "尚未检测";
+  if (typeof value === "boolean")
+    return t(value ? "diagnostic.available" : "diagnostic.unavailable");
+  if (!value || typeof value !== "object") return t("diagnostic.notChecked");
   const item = value as Record<string, unknown>;
   const fields = [
     item.state,
@@ -299,9 +303,12 @@ function describeDiagnostic(value: unknown): string {
   )
     return item.error.message;
   if (typeof item.available === "boolean")
-    return item.available ? "可用" : "不可用";
-  if (typeof item.ok === "boolean") return item.ok ? "可用" : "不可用";
-  return "已检测";
+    return t(
+      item.available ? "diagnostic.available" : "diagnostic.unavailable",
+    );
+  if (typeof item.ok === "boolean")
+    return t(item.ok ? "diagnostic.available" : "diagnostic.unavailable");
+  return t("diagnostic.checked");
 }
 
 export function BrowserControls({
@@ -309,6 +316,7 @@ export function BrowserControls({
   host,
   agentId,
 }: Pick<PluginSurfaceProps, "theme" | "host"> & { agentId?: string }) {
+  const { t } = useTranslation(controlMessages);
   const status = useRpc(statusRpc);
   const query = useQuery({
     queryKey: ["ego-browser", host.id, agentId ?? "all"],
@@ -332,11 +340,10 @@ export function BrowserControls({
           color: theme.colors.foreground,
         }}
       >
-        浏览器状态
+        {t("browserStatus")}
       </Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>
-        浏览器运行在 {host.label}{" "}
-        主机。先暂停并等待确认，再操作该主机上的窗口；完成后选择页面继续。
+        {t("browserHost", { host: host.label })}
       </Text>
       <View
         style={{
@@ -349,17 +356,23 @@ export function BrowserControls({
         }}
       >
         <Text selectable style={{ color: theme.colors.foreground }}>
-          Node：{describeDiagnostic(dependencies.node)}
+          {t("nodeDiagnostic", {
+            details: describeDiagnostic(dependencies.node, t),
+          })}
         </Text>
         <Text selectable style={{ color: theme.colors.foreground }}>
-          浏览器依赖：{describeDiagnostic(dependencies.browser)}
+          {t("browserDependency", {
+            details: describeDiagnostic(dependencies.browser, t),
+          })}
         </Text>
         <Text style={{ color: theme.colors.foreground }}>
-          浏览器实例：{describeDiagnostic(data?.browser)}
+          {t("browserInstance", {
+            details: describeDiagnostic(data?.browser, t),
+          })}
         </Text>
         <Button
           theme={theme}
-          label={query.isFetching ? "检查中…" : "刷新诊断"}
+          label={t(query.isFetching ? "checking" : "refreshDiagnostics")}
           disabled={query.isFetching}
           secondary
           onPress={() => {
@@ -369,12 +382,12 @@ export function BrowserControls({
       </View>
       {query.isPending && (
         <Text style={{ color: theme.colors.foregroundMuted }}>
-          正在读取主机状态…
+          {t("loadingStatus")}
         </Text>
       )}
       {query.error && (
         <Text style={{ color: theme.colors.statusDanger }}>
-          无法读取浏览器状态。请检查目标主机连接和插件日志。
+          {t("statusUnavailable")}
         </Text>
       )}
       {query.data && !query.data.ok && (
@@ -382,7 +395,7 @@ export function BrowserControls({
       )}
       {data?.restartRequired === true && (
         <Text style={{ color: theme.colors.statusWarning }}>
-          浏览器路径或实例名称已变更。请先结束当前浏览器任务，再重载插件使设置生效。
+          {t("restartRequired")}
         </Text>
       )}
       {sessions.success &&
@@ -396,17 +409,16 @@ export function BrowserControls({
         ))}
       {query.data?.ok && sessions.success && sessions.data.length === 0 && (
         <Text style={{ color: theme.colors.foregroundMuted }}>
-          尚无浏览器任务。让 Agent 使用 ego_navigate 开始；诊断不会启动浏览器。
+          {t("noSessions")}
         </Text>
       )}
       {!sessions.success && (
         <Text style={{ color: theme.colors.statusDanger }}>
-          主机返回的页面列表无效，请检查插件版本。
+          {t("invalidSessions")}
         </Text>
       )}
       <Text style={{ color: theme.colors.foregroundMuted }}>
-        各 Agent
-        管理各自页面，但共享此插件浏览器的登录态。手机或远程客户端不能在这里代替操作主机上的登录窗口。
+        {t("sharedLogin")}
       </Text>
     </View>
   );

@@ -1,17 +1,33 @@
 # Paseo ego browser
 
-为 Paseo Agent 提供浏览器工具。插件内置基于 ego-lite MIT 代码的 JavaScript 运行时，使用执行任务的 daemon 主机上的 Chrome 或 Edge。**不需要安装独立 ego lite 应用，也不需要 DSH。**
+English · [简体中文](README.zh-CN.md)
 
-每个 Paseo Agent 管理自己的标签页，操作按队列串行执行。浏览器使用独立用户目录；插件重载保留浏览器和登录状态。主 Agent、Paseo 创建的子 Agent 和后台 Agent 使用相同的工具接口。
+Ego browser gives Paseo agents tools to use Chrome or Edge on the daemon host.
+The plugin embeds a JavaScript runtime based on ego-lite's MIT-licensed code.
 
-## 安装
+Each Paseo agent manages its own tabs. Browser operations run one at a time in
+a dedicated profile. Reloading the plugin preserves the browser and sign-in
+state. Primary agents, subagents created by Paseo, and background agents use
+the same tools.
 
-- Paseo daemon 和客户端均为 **0.19.2 或更新版本**。
-- daemon 主机有独立 **Node.js 22+** 和 **Chrome / Edge**。
-- 首版面向 Windows 桌面；macOS/Linux 有路径发现逻辑，需要额外实机验证。
-- 在 Paseo 设置中启用插件及 Agent 工具。插件属于可访问主机文件和进程的受信任代码。
+## Installation
 
-开发或从 GitHub 下载源码后，在项目目录执行：
+- Use Paseo **0.19.2 or later** on both the daemon and the client.
+- Install standalone **Node.js 22 or later** and **Chrome or Edge** on the
+  daemon host. The plugin includes its runtime and requires no separate ego-lite
+  application or DSH.
+- The initial desktop target is Windows. Browser path discovery is implemented
+  for macOS and Linux and still needs testing on those platforms.
+- Enable plugins and agent tools in Paseo. The plugin runs as trusted code
+  with access to host files and processes.
+
+Install the published release from GitHub:
+
+```sh
+paseo plugin install github:listky/paseo-ego-browser --ref v0.1.2
+```
+
+To install from a source checkout, run:
 
 ```sh
 npm ci --ignore-scripts
@@ -20,48 +36,70 @@ paseo plugin install /absolute/path/to/paseo-ego-browser
 paseo plugin ls
 ```
 
-Windows 示例路径为 `E:/dev/paseo-ego-browser`。仓库发布后也可安装 Git 来源：
+The runtime is embedded in the server bundle. The package requires no
+`postinstall` script or browser download and can run from a different working
+directory.
 
-```sh
-paseo plugin install github:listky/paseo-ego-browser --ref v0.1.2
-```
+The plugin built from source follows Paseo's language. In **Settings → Language**,
+choose English or Simplified Chinese.
 
-项目不要求安装时下载浏览器，不使用 `postinstall`。运行时资产已嵌入服务端源码，安装包不依赖原始工作目录。
+## Usage
 
-## 使用
+Ask an agent to open a site and complete a task. It can call `ego_status` to
+check dependencies and `ego_navigate` to open a page.
 
-让 Agent “打开指定网站并完成任务”即可。先调用 `ego_status` 可检查依赖，再调用 `ego_navigate`。
+Use the plugin settings to check dependencies. The agent panel shows the
+browser state and controls for manual interaction:
 
-插件设置页和 Agent 面板提供诊断、暂停和继续。需要登录、验证码或人工处理时：
+1. Select **Pause browser operations** and wait for confirmation.
+2. Complete sign-in, human verification, or other manual work in the dedicated
+   browser window on the **daemon host**.
+3. Select the page you used and resume automation. You can also tell the agent
+   which page to resume.
 
-1. 点击“暂停浏览器操作”，等待确认停止。
-2. 在 **daemon 主机**上的专用浏览器窗口完成操作。
-3. 多标签时选择对应页面，再点击继续；也可在对话中明确要求 Agent 继续该页面。
+Pause automation before interacting with the Chrome window. The published
+browser panel offers pause and resume from remote or mobile clients. Manual
+mouse and keyboard input goes through the host's browser window.
 
-点击普通 Chrome 窗口不会自动暂停 Agent。手机或远程客户端可以控制任务，但首版不提供浏览器直播或远程鼠标键盘。
+### Tools
 
-### 工具
+| Tool                                         | Purpose                                                                                      |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `ego_status`                                 | Check dependencies, browser health, and the current agent session without starting a browser |
+| `ego_navigate`                               | Open an HTTP(S) page and return a snapshot                                                   |
+| `ego_snapshot` / `ego_page_info`             | Read page content and metadata                                                               |
+| `ego_click` / `ego_fill` / `ego_press`       | Click, fill an input, or press a key                                                         |
+| `ego_select` / `ego_scroll`                  | Select an option or scroll                                                                   |
+| `ego_wait`                                   | Wait for a URL or element condition                                                          |
+| `ego_tabs` / `ego_new_tab` / `ego_close_tab` | Manage the current agent's tabs                                                              |
+| `ego_handoff` / `ego_resume`                 | Pause for manual input or resume on a selected page                                          |
 
-| 工具                                         | 用途                                            |
-| -------------------------------------------- | ----------------------------------------------- |
-| `ego_status`                                 | 检查依赖、浏览器和当前 Agent 状态，不启动浏览器 |
-| `ego_navigate`                               | 打开 HTTP(S) 页面，返回快照                     |
-| `ego_snapshot` / `ego_page_info`             | 读取页面内容和信息                              |
-| `ego_click` / `ego_fill` / `ego_press`       | 点击、填写、按键                                |
-| `ego_select` / `ego_scroll`                  | 选择下拉项、滚动                                |
-| `ego_wait`                                   | 等待 URL 或已观察元素的条件                     |
-| `ego_tabs` / `ego_new_tab` / `ego_close_tab` | 管理当前 Agent 的标签页                         |
-| `ego_handoff` / `ego_resume`                 | 暂停交给用户；从指定页面恢复                    |
+Element actions require the current `pageId` and `snapshotId`, plus a locator
+copied from the snapshot. The runtime validates unique CSS, role and name,
+exact text, label, and test ID locators. Obtain a fresh snapshot after
+navigation, an action that changes the page, or resume.
 
-元素操作必须携带当前 `pageId`、`snapshotId`，并完整复制快照返回的 locator。支持唯一匹配的 CSS、角色和名称、精确文本、标签和 testId；不提供任意 JavaScript、裸 CDP、坐标或自动选第一个匹配项的工具。导航、写操作和继续后使用新快照。
+`actionState` is `not_started`, `completed`, or `unknown`. A website may have
+received an action before cancellation. Read the page before retrying an
+action with unknown status. If an action succeeds and its snapshot fails, the
+result includes a separate observation error.
 
-`actionState` 为 `not_started`、`completed` 或 `unknown`。取消可能发生在网页已收到动作之后；遇到 `unknown` 应先观察，不能自动重复提交。动作完成但快照失败时，单独报告观察错误。
+`ego_navigate` and `ego_new_tab` with a URL default to
+`waitUntil: "domcontentloaded"`. The browser can return once the document has
+been parsed and deferred scripts have run. Use `waitUntil: "load"` when you
+need all page resources to finish loading. Readiness checks track the top-level
+document for that navigation.
 
-`ego_navigate` 和带 `url` 的 `ego_new_tab` 默认使用 `waitUntil: "domcontentloaded"`，正文解析及延迟脚本执行完成后即可返回，不要求图片等资源全部加载。如确实需要完整加载，可指定 `waitUntil: "load"`；该选项不会降级为等待正文。导航除监听生命周期事件外，还会核对本次导航的顶层文档身份并读取就绪状态；`interactive` 状态须同时确认 `DOMContentLoaded` 已开始，不能仅凭 URL 变化或旧页面已经加载完成就判定成功。
+Navigation returns `data.navigation` with `status` (`ready` or `timed_out`),
+`waitUntil`, `committed`, and the readiness budget in `timeoutMs`. A readiness
+timeout returns `NAVIGATION_TIMEOUT` with an available snapshot. A confirmed
+navigation retains `committed: true` and `actionState: "completed"`. If the
+command was dispatched and commit is unconfirmed, it returns `committed: false`
+and `actionState: "unknown"`. Inspect the snapshot or call `ego_snapshot`
+before taking further action.
 
-导航返回 `data.navigation: {status, waitUntil, committed, timeoutMs}`，其中 `status` 为 `ready` 或 `timed_out`，`timeoutMs` 是为快照预留时间后的实际等待预算。就绪超时返回 `NAVIGATION_TIMEOUT`，并尽可能附带当前快照。`committed: true` 表示已确认本次导航提交，保留 `actionState: "completed"`；已经发送但无法确认提交时为 `committed: false`、`actionState: "unknown"`。这两种情况都应先查看快照或调用 `ego_snapshot`，**不能为了修复等待超时而重复导航或新建标签页**。整次调用超时、取消和导航发送前失败仍保留各自的错误及动作状态。
-
-`ego_click` 可选传入 `waitFor`，等目标内容出现后再返回快照。例如，点击目标仍需复制当前快照中的定位器，等待目标可以是尚未出现的搜索框：
+Add `waitFor` to `ego_click` to wait for the resulting content before reading
+the snapshot:
 
 ```json
 {
@@ -81,41 +119,66 @@ paseo plugin install github:listky/paseo-ego-browser --ref v0.1.2
 }
 ```
 
-示例中的点击定位器和搜索框角色、名称取决于实际页面。`waitFor` 也支持 `{ "kind": "url", "value": "?tab=repositories", "match": "contains" }`；URL 变化不能保证正文已加载。元素状态支持 `attached`、`detached`、`visible`、`hidden`。等待条件只用于读取，不会授权后续操作该目标。
+Use the role and name observed on the actual page. Element conditions support
+`attached`, `detached`, `visible`, and `hidden`. For a URL condition, pass
+`{ "kind": "url", "value": "?tab=repositories", "match": "contains" }`.
+An element condition can confirm the resulting content is ready after the URL
+changes. Take a new snapshot before acting on the wait target.
 
-`waitTimeoutMs` 默认 5000 毫秒，受整个调用的 `timeoutMs` 约束，并为返回快照预留时间。正常等待结束会返回 `data.wait.status: "satisfied"`。目标等待超时则返回 `WAIT_TIMEOUT`、`actionState: "completed"` 和 `data.wait.status: "timed_out"`，并尽可能附带当前快照；**点击已执行，不能因等待超时重试点击**。整个调用超时或取消仍使用原有错误码和动作状态。不传 `waitFor` 保留立即观察的行为。
+The default `waitTimeoutMs` is 5,000 ms and shares the call's overall
+`timeoutMs` budget with the action and snapshot. A satisfied wait returns
+`data.wait.status: "satisfied"`. An expired wait returns `WAIT_TIMEOUT`,
+`actionState: "completed"`, `data.wait.status: "timed_out"`, and any available
+snapshot. The click has already run, so inspect the page before acting again.
+Omit `waitFor` for an immediate post-click observation.
 
-`ego_snapshot` 支持以下范围；先选择范围，再应用长度限制：
+`ego_snapshot` filters by scope before applying output limits:
 
-| `scope`             | 范围                                                   |
-| ------------------- | ------------------------------------------------------ |
-| `full_page`（默认） | 整页                                                   |
-| `main`              | 唯一的主内容区域                                       |
-| `viewport`          | 当前可见视口                                           |
-| `region`            | 已观察区域；同时传入当前 `snapshotId` 和完整 `locator` |
+| Scope                 | Contents                                                                                |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| `full_page` (default) | Entire page                                                                             |
+| `main`                | The unique main content region                                                          |
+| `viewport`            | The current visible viewport                                                            |
+| `region`              | A previously observed region, identified by its current `snapshotId` and full `locator` |
 
-快照正文在对应节点旁标注结构化 `locator`、`matchCount` 和 `unique`。唯一定位器仍保留在 `candidates` 中，可直接复制使用；非唯一定位器只是提示，不能执行操作。唯一性按整个顶层文档计算，缩小快照范围不会让原本重复的目标变成唯一目标。`truncated` 和 `truncation` 会说明正文、候选是否被截断及省略数量，正文也会提示截断；可进一步缩小范围后重新读取。
+Actionable nodes include a structured `locator`, `matchCount`, and `unique`
+flag. Unique locators are also available in `candidates`. Uniqueness is
+checked against the entire top-level document. `truncated` and `truncation`
+report text and candidate omissions. Use a narrower scope to read omitted
+content.
 
-## 设置与存储
+## Settings and storage
 
-| 设置                      | 默认值               | 说明                                        |
-| ------------------------- | -------------------- | ------------------------------------------- |
-| `runtimeKey`              | `default`            | 专用实例名称；同一 key 只由一个插件实例拥有 |
-| `nodeExecutable`          | 自动发现             | 独立 Node 绝对路径；显式路径无效即报错      |
-| `browserExecutable`       | Chrome 优先，再 Edge | 浏览器绝对路径                              |
-| `includeBackgroundAgents` | `true`               | 向后台 Agent 提供工具                       |
-| `defaultTimeoutMs`        | `30000`              | 操作超时，上限 60 秒                        |
-| `maxSnapshotChars`        | `24000`              | 快照正文长度                                |
+| Setting                   | Default           | Purpose                                              |
+| ------------------------- | ----------------- | ---------------------------------------------------- |
+| `runtimeKey`              | `default`         | Profile name, owned by one plugin instance at a time |
+| `nodeExecutable`          | Auto-detect       | Absolute path to standalone Node.js                  |
+| `browserExecutable`       | Chrome, then Edge | Absolute path to the browser executable              |
+| `includeBackgroundAgents` | `true`            | Enable tools for background agents                   |
+| `defaultTimeoutMs`        | `30000`           | Operation timeout, up to 60 seconds                  |
+| `maxSnapshotChars`        | `24000`           | Maximum snapshot text length                         |
 
-实例名称、Node 和浏览器路径在重载后生效。更换浏览器路径前先关闭插件专用浏览器；不要在任务执行中更换 profile。
+Reload the plugin after changing the runtime name or executable paths. Close
+the dedicated browser before changing its executable, and change profiles
+between tasks.
 
-Windows 数据目录：`%LOCALAPPDATA%/paseo-ego-browser/<runtimeKey>/`。其中 `profile/` 是浏览器资料，`state.json` 是页面归属，`browser.json` 是浏览器身份，`runtime/<hash>/` 是解包后的运行时。移除插件不会主动删除专用浏览器资料。
+On Windows, the plugin stores data in
+`%LOCALAPPDATA%/paseo-ego-browser/<runtimeKey>/`. It contains the browser profile
+(`profile/`), tab ownership (`state.json`), browser identity (`browser.json`),
+and extracted runtime (`runtime/<hash>/`). Removing the plugin leaves the
+profile on disk.
 
-所有 Agent 共享这个浏览器的 cookie 和登录态，页面隔离不等于账号隔离。插件不导入日常浏览器 cookie。网页内容会作为工具结果进入所选 Agent 的模型上下文。插件日志不记录表单值或页面全文。
+Agents using the same runtime share cookies and sign-ins. The plugin uses a
+separate browser profile and does not import everyday browser cookies. Page
+content returned by tools enters the selected agent's context and may be sent
+to its model provider. Plugin logs omit form values and full page contents.
 
-关闭最后一页后空间保持为空，必须显式新建页才能继续。浏览器重启后旧页面和快照失效，不按 URL 认领。手工新开的标签页保持未管理。创建结果不明时仅按专用随机标记恢复，不重复创建或重放导航。
+After the last managed tab is closed, explicitly create a new tab to continue.
+Restarting the browser invalidates the old pages and snapshots. Manually
+opened tabs remain unmanaged. If tab creation has an unknown outcome, the
+runtime checks for the original tab's unique marker before creating another.
 
-## 开发与验证
+## Development and verification
 
 ```sh
 npm ci --ignore-scripts
@@ -126,24 +189,41 @@ npm run test:package
 npm pack --ignore-scripts
 ```
 
-`check` 包括 TypeScript、格式、单元与进程协议测试以及内嵌资产一致性检查。`test:integration` 在临时 profile 中启动真实有界面浏览器；`test:package` 使用独立 Paseo 测试 daemon，不修改日常 daemon 配置。测试结束关闭自己的浏览器和 daemon。
+`npm run check` covers TypeScript, formatting, unit tests, worker protocol
+tests, and embedded assets. The integration suite launches a real browser
+using a disposable profile. The package test installs, runs, and reloads the
+archive in an isolated Paseo daemon.
 
-修改 `runtime/` 后执行 `build:runtime`，并提交 `server/generated/runtime-assets.ts`。运行时仅依赖 Node 内置模块。来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [runtime/PATCHES.md](runtime/PATCHES.md)。
+Run `npm run build:runtime` after modifying `runtime/` and commit
+`server/generated/runtime-assets.ts`. The embedded runtime uses Node.js
+built-ins. See [third-party notices](THIRD_PARTY_NOTICES.md) and
+[runtime patches](runtime/PATCHES.md).
 
-- `server/controller.ts`：页面归属、快照有效期、暂停与恢复。
-- `server/browser-owner.ts`、`worker-runner.ts`：浏览器和操作进程的生命周期。
-- `runtime/`：固定操作协议、CDP、ego-lite 语义快照和严格定位。
-- `shared/`、`server/tools.ts`：设置、RPC 和 Agent 工具合同。
-- `client/`：React Native 诊断和控制界面。
+- `server/controller.ts` manages page ownership, snapshot validity, and manual handoff.
+- `server/browser-owner.ts` and `server/worker-runner.ts` manage the browser and worker processes.
+- `runtime/` contains the worker protocol, CDP operations, snapshot extraction, and locator validation.
+- `shared/` and `server/tools.ts` define settings, RPC, and agent tools.
+- `client/` contains the React Native diagnostics and controls.
 
-## 当前边界
+## Current limits
 
-首版不包含截图视觉输入、文件上传下载、任意脚本、无头切换和远程桥接。iframe 内的交互不开放；不能证明属于顶层文档的目标会明确失败。网页原生对话框需暂停后人工处理。
+Agent tools are limited to fixed browser operations in the top-level
+document. The plugin does not expose arbitrary JavaScript, raw CDP,
+coordinate actions, screenshot input for models, iframe interaction, file
+transfer, a headless toggle, or a remote browser bridge. Handle native
+browser dialogs manually after pausing automation.
 
-Provider 内部创建、且没有独立 Paseo Agent ID 的子任务，不能获得独立页面空间。Provider 需要允许 Paseo 工具：检查 `daemon.tools.enabled` 及 provider 的 `paseoTools` 策略。`daemon.tools.groups.browser` 控制 Paseo 自带工具，不代表本插件开关。
+Provider-internal subtasks share their parent's browser space when they have
+no independent Paseo agent ID. Check `daemon.tools.enabled` and the provider's
+`paseoTools` policy to enable the plugin's tools.
+`daemon.tools.groups.browser` controls Paseo's built-in browser tools.
 
-实测范围见 [docs/VALIDATION.md](docs/VALIDATION.md)。接口单测不等同于真实模型端兼容性验证。
+See [validation results](docs/VALIDATION.md) for the tested environments and
+provider coverage.
 
-## 许可
+## License
 
-本项目自有代码采用 MIT。ego-lite 快照代码保留原 MIT 版权声明，Paseo 生成模板的改写片段保留 Apache-2.0 条款与归属；详见 [NOTICE](NOTICE)、[第三方声明](THIRD_PARTY_NOTICES.md) 和 [许可核查记录](docs/LICENSE_AUDIT.md)。参考 DSH 插件的 GPL 插件层、UI 和工具包装未包含在本项目中。
+Original code is MIT-licensed. The ego-lite snapshot code retains its MIT
+notice, and adapted Paseo scaffolding retains its Apache-2.0 terms and
+attribution. See [NOTICE](NOTICE), [third-party notices](THIRD_PARTY_NOTICES.md),
+and the [license audit](docs/LICENSE_AUDIT.md).

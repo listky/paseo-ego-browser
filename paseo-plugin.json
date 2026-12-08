@@ -1,6 +1,6 @@
 {
   "id": "paseo-ego-browser",
-  "media": [],
+  "media": ["docs/images/ego-browser-en.png"],
   "requirements": {
     "paseo": ">=0.19.2"
   },

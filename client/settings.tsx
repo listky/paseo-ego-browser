@@ -1,5 +1,6 @@
 import {
   useSettings,
+  useTranslation,
   type PluginSurfaceProps,
   type SettingsState,
 } from "@getpaseo/plugin/client";
@@ -16,6 +17,7 @@ import {
   type BrowserSettings,
 } from "../shared/settings";
 import { BrowserControls, Button, type Theme } from "./controls";
+import { settingsLabels } from "./settings-translations";
 
 type ReadySettings = Extract<
   SettingsState<typeof BrowserSettingsSchema>,
@@ -72,6 +74,7 @@ function SettingsEditor({
   settings: ReadySettings;
   theme: Theme;
 }) {
+  const { t } = useTranslation(settingsLabels);
   const [draft, setDraft] = useState(() => ({
     ...settings.values,
     defaultTimeoutMs: String(settings.values.defaultTimeoutMs),
@@ -79,7 +82,7 @@ function SettingsEditor({
   }));
   const [revision, setRevision] = useState(settings.revision);
   const [savedValues, setSavedValues] = useState<BrowserSettings | null>(null);
-  const [message, setMessage] = useState("");
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     // Adopt our own successful revision without replacing a newer local draft.
@@ -94,7 +97,7 @@ function SettingsEditor({
   }, [savedValues, settings.revision, settings.values]);
   const update = (key: keyof typeof draft, value: string | boolean) => {
     setDraft((current) => ({ ...current, [key]: value }));
-    setMessage("");
+    setSaved(false);
     setError("");
   };
   async function save() {
@@ -111,12 +114,9 @@ function SettingsEditor({
       );
       return;
     }
-    const saved = await settings.save(parsed.data, revision);
-    if (saved) {
+    if (await settings.save(parsed.data, revision)) {
       setSavedValues(parsed.data);
-      setMessage(
-        "设置已保存。路径、实例名称或 Agent 覆盖范围变化需重载插件后生效；请先结束当前浏览器任务。无需重启主机。",
-      );
+      setSaved(true);
       setError("");
     }
   }
@@ -129,74 +129,74 @@ function SettingsEditor({
     setRevision(settings.revision);
     setSavedValues(null);
     setError("");
-    setMessage("");
+    setSaved(false);
   }
   return (
     <View style={{ gap: 16 }}>
       <Field
         theme={theme}
-        label="实例名称"
+        label={t("instanceName")}
         value={draft.runtimeKey}
         onChangeText={(value) => update("runtimeKey", value)}
-        hint="使用小写字母、数字、下划线或短横线。不同实例使用不同浏览器数据目录。"
+        hint={t("instanceHint")}
       />
       <Field
         theme={theme}
-        label="Node 可执行文件"
+        label={t("nodeExecutable")}
         value={draft.nodeExecutable}
         onChangeText={(value) => update("nodeExecutable", value)}
-        hint="留空自动查找独立 Node ≥22；手动设置需填写绝对路径。"
+        hint={t("nodeHint")}
       />
       <Field
         theme={theme}
-        label="Chrome / Edge 可执行文件"
+        label={t("browserExecutable")}
         value={draft.browserExecutable}
         onChangeText={(value) => update("browserExecutable", value)}
-        hint="留空在主机标准位置自动查找。插件使用专用 profile。"
+        hint={t("browserHint")}
       />
       <SettingsCard>
         <SettingsSwitch
-          label="允许后台助手使用浏览器"
+          label={t("includeBackgroundAgents")}
           value={draft.includeBackgroundAgents}
           onValueChange={(value) => update("includeBackgroundAgents", value)}
         />
       </SettingsCard>
       <Field
         theme={theme}
-        label="默认操作超时（毫秒）"
+        label={t("timeout")}
         value={draft.defaultTimeoutMs}
         numeric
         onChangeText={(value) => update("defaultTimeoutMs", value)}
-        hint="1,000–60,000，默认 30,000。"
+        hint={t("timeoutHint")}
       />
       <Field
         theme={theme}
-        label="快照最大字符数"
+        label={t("snapshotLimit")}
         value={draft.maxSnapshotChars}
         numeric
         onChangeText={(value) => update("maxSnapshotChars", value)}
-        hint="1,000–100,000，默认 24,000。"
+        hint={t("snapshotLimitHint")}
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
         <Button
           theme={theme}
-          label={settings.saving ? "保存中…" : "保存设置"}
-          disabled={settings.saving || !!message}
+          label={t(settings.saving ? "saving" : "save")}
+          disabled={settings.saving || saved}
           onPress={() => {
             void save();
           }}
         />
         <Button
           theme={theme}
-          label="读取已保存设置"
+          label={t("loadSaved")}
           secondary
           disabled={settings.saving}
           onPress={loadSaved}
         />
       </View>
-      {revision !== settings.revision && !message && (
+      {revision !== settings.revision && !saved && (
         <Text style={{ color: theme.colors.statusWarning }}>
-          已保存设置在另一端发生变化。当前草稿保留；请读取最新设置后再编辑。
+          {t("revisionConflict")}
         </Text>
       )}
       {(error || settings.saveError) && (
@@ -207,12 +207,12 @@ function SettingsEditor({
           {error || settings.saveError}
         </Text>
       )}
-      {!!message && (
+      {saved && (
         <Text
           accessibilityLiveRegion="polite"
           style={{ color: theme.colors.statusSuccess }}
         >
-          {message}
+          {t("saved")}
         </Text>
       )}
     </View>
@@ -220,20 +220,21 @@ function SettingsEditor({
 }
 
 export function BrowserSettingsScreen(props: PluginSurfaceProps) {
+  const { t } = useTranslation(settingsLabels);
   const settings = useSettings(browserSettings);
-  const [requestError, setRequestError] = useState("");
+  const [requestFailed, setRequestFailed] = useState(false);
   async function recover(reset = false) {
-    setRequestError("");
+    setRequestFailed(false);
     try {
       if (reset) await settings.reset();
       else await settings.reload();
     } catch {
-      setRequestError("无法连接主机，设置未确认。请检查连接后重试。");
+      setRequestFailed(true);
     }
   }
   return (
     <View style={{ gap: 28 }}>
-      <SettingsSection title="浏览器配置">
+      <SettingsSection title={t("title")}>
         {settings.status === "ready" ? (
           <SettingsEditor settings={settings} theme={props.theme} />
         ) : (
@@ -246,12 +247,12 @@ export function BrowserSettingsScreen(props: PluginSurfaceProps) {
                     : props.theme.colors.statusDanger,
               }}
             >
-              {settings.status === "loading" ? "正在读取设置…" : settings.error}
+              {settings.status === "loading" ? t("loading") : settings.error}
             </Text>
             {settings.status !== "loading" && (
               <Button
                 theme={props.theme}
-                label="重新读取设置"
+                label={t("retry")}
                 secondary
                 onPress={() => {
                   void recover();
@@ -261,16 +262,16 @@ export function BrowserSettingsScreen(props: PluginSurfaceProps) {
             {settings.status === "invalid" && (
               <Button
                 theme={props.theme}
-                label="将无效设置重置为默认值"
+                label={t("resetInvalid")}
                 disabled={settings.saving}
                 onPress={() => {
                   void recover(true);
                 }}
               />
             )}
-            {(requestError || settings.saveError) && (
+            {(requestFailed || settings.saveError) && (
               <Text style={{ color: props.theme.colors.statusDanger }}>
-                {requestError || settings.saveError}
+                {requestFailed ? t("requestError") : settings.saveError}
               </Text>
             )}
           </View>
