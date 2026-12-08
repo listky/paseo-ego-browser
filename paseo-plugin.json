@@ -1,5 +1,6 @@
 {
   "id": "paseo-ego-browser",
+  "icon": "docs/images/ego-browser-icon.png",
   "media": [
     "docs/images/ego-browser-en.png",
     "docs/images/ego-browser-tabs-en.png",

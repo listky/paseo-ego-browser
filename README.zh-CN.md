@@ -1,5 +1,7 @@
 # Paseo ego browser
 
+<img src="docs/images/ego-browser-icon.png" width="96" height="96" alt="Ego 浏览器图标">
+
 [English](README.md) · 简体中文
 
 为 Paseo Agent 提供浏览器工具。插件内置基于 ego-lite MIT 代码的 JavaScript 运行时，使用执行任务的 daemon 主机上的 Chrome 或 Edge。**不需要安装独立 ego lite 应用，也不需要 DSH。**

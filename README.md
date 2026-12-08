@@ -1,5 +1,7 @@
 # Paseo ego browser
 
+<img src="docs/images/ego-browser-icon.png" width="96" height="96" alt="Ego browser icon">
+
 English · [简体中文](README.zh-CN.md)
 
 Ego browser gives Paseo agents tools to use Chrome or Edge on the daemon host.
