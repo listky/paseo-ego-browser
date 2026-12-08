@@ -54,6 +54,12 @@ readiness timeout with a generic operation timeout. Explicit caller cancellation
 still revokes the connection. A worker-protocol regression exercises the full
 execution path with a committed navigation and a stalled final snapshot.
 
+Navigation also trusts its allocated CDP readiness timer when it fires a
+fraction before the monotonic clock reaches the same deadline. Rechecking the
+clock could discard the structured timeout despite a confirmed commit. A
+controlled-clock regression covers this boundary while preserving cancellation,
+pre-dispatch failures and unrelated browser errors.
+
 These changes address two confirmed defects in the previous implementation:
 navigation readiness depended exclusively on receiving the expected lifecycle
 notification, and the parent runner's 60-second cap discarded the controller's

@@ -298,6 +298,39 @@ test("a stalled readyState read preserves the confirmed commit and remaining sna
   assert.equal(fixture.navigations(), 1);
 });
 
+test("a navigation CDP timer firing a fraction before the readiness deadline retains its timeout result", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const fixture = harness({ eventName: null });
+  const call = fixture.cdp.call;
+  const control = controlWithBudget();
+  const readinessDeadline = now + 160;
+  let timedOutReads = 0;
+  fixture.cdp.call = async (method, params, session, options) => {
+    if (method === "Runtime.evaluate") {
+      assert.equal(options.timeoutMs, 160);
+      // Node's millisecond timer and performance.now() need not cross the
+      // deadline at the same instant. The allocated CDP timer is authoritative.
+      now = readinessDeadline - 0.25;
+      timedOutReads++;
+      throw Object.assign(new Error("Browser command timed out"), {
+        code: "OPERATION_TIMEOUT",
+      });
+    }
+    return call(method, params, session, options);
+  };
+  const navigation = await navigatePage(fixture.cdp, operation, control);
+  assert.equal(performance.now(), readinessDeadline - 0.25);
+  assert.equal(navigation.status, "timed_out");
+  assert.equal(navigation.committed, true);
+  assert.equal(control.actionState, "completed");
+  assert.equal(control.revoked, false);
+  assert.ok(control.deadline > performance.now());
+  assert.equal(timedOutReads, 1);
+  assert.equal(fixture.navigations(), 1);
+  assert.equal(fixture.listeners.size, 0);
+});
+
 test("an unrelated browser error is not relabeled as a navigation timeout", async () => {
   const fixture = harness({ eventName: null });
   const call = fixture.cdp.call;

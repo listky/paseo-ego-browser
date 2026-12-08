@@ -157,10 +157,13 @@ export async function navigatePage(cdp, operation, control) {
     return result("timed_out");
   } catch (error) {
     control.assert();
+    // Every command above uses the remaining readiness budget. Its timer can
+    // fire a fraction before performance.now() reaches the same deadline.
+    // Trust that timer instead of losing the structured navigation result.
     if (
       control.actionState !== "not_started" &&
       (error.code === "NAVIGATION_TIMEOUT" ||
-        (error.code === "OPERATION_TIMEOUT" && performance.now() >= deadline))
+        error.code === "OPERATION_TIMEOUT")
     )
       return result("timed_out");
     throw error;
