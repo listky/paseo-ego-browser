@@ -1,6 +1,19 @@
 {
   "id": "paseo-ego-browser",
-  "media": ["docs/images/ego-browser-en.png"],
+  "media": [
+    "docs/images/ego-browser-en.png",
+    "docs/images/ego-browser-tabs-en.png",
+    "docs/images/ego-browser-settings-en.png"
+  ],
+  "translations": {
+    "zh-CN": {
+      "media": [
+        "docs/images/ego-browser-zh-CN.png",
+        "docs/images/ego-browser-tabs-zh-CN.png",
+        "docs/images/ego-browser-settings-zh-CN.png"
+      ]
+    }
+  },
   "requirements": {
     "paseo": ">=0.19.2"
   },
