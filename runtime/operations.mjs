@@ -55,6 +55,30 @@ async function delay(control, milliseconds = 50) {
   });
 }
 
+function observationConnection(cdp, control) {
+  if (!Number.isFinite(control.deadline)) return cdp;
+  const remaining = Math.max(0, control.deadline - performance.now());
+  // A slow final read must not consume the reporting margin and discard an
+  // already completed action or a structured navigation/post-click timeout.
+  const deadline = control.deadline - Math.min(100, remaining / 3);
+  return {
+    ...cdp,
+    call(method, params, session, options = {}) {
+      control.assert();
+      const left = deadline - performance.now();
+      if (left <= 0)
+        fail("OPERATION_TIMEOUT", "Final page observation timed out.");
+      return cdp.call(method, params, session, {
+        ...options,
+        timeoutMs: Math.max(
+          1,
+          Math.min(options.timeoutMs ?? 10_000, Math.floor(left)),
+        ),
+      });
+    },
+  };
+}
+
 export async function executeOperation(payload, control) {
   const operation = payload?.operation;
   if (!operation || typeof operation.type !== "string")
@@ -168,7 +192,7 @@ export async function executeOperation(payload, control) {
     try {
       return {
         snapshot: await snapshotPage(
-          cdp,
+          observationConnection(cdp, control),
           boundedInteger(payload.snapshotLimit, 24_000, 1000, 100_000),
           type === "snapshot" ? operation : {},
         ),

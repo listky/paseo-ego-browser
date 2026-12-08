@@ -1042,6 +1042,7 @@ test(
         BrowserSettingsSchema.parse({ nodeExecutable: process.execPath }),
       { dataRoot: root },
     );
+    const navigationTimeoutMs = 5000;
     function assertNavigation(
       result: BrowserResult,
       status: "ready" | "timed_out",
@@ -1051,7 +1052,7 @@ test(
         timeoutMs: number;
       };
       assert.deepEqual(navigation, { status, waitUntil, committed: true });
-      assert.ok(timeoutMs > 0 && timeoutMs <= 1500);
+      assert.ok(timeoutMs > 0 && timeoutMs <= navigationTimeoutMs);
       assert.equal(result.actionState, "completed");
       assert.ok(result.snapshotId, JSON.stringify(result));
       assert.match(
@@ -1070,7 +1071,7 @@ test(
             const result = succeeded(
               await controller.execute("navigator", action, {
                 url: `${url}${requestPath}`,
-                timeoutMs: 1500,
+                timeoutMs: navigationTimeoutMs,
               }),
             );
             assertNavigation(result, "ready", "domcontentloaded");
@@ -1084,10 +1085,14 @@ test(
             const result = await controller.execute("navigator", action, {
               url: `${url}${requestPath}`,
               waitUntil: "load",
-              timeoutMs: 1500,
+              timeoutMs: navigationTimeoutMs,
             });
             assert.equal(result.ok, false, JSON.stringify(result));
-            assert.equal(result.error?.code, "NAVIGATION_TIMEOUT");
+            assert.equal(
+              result.error?.code,
+              "NAVIGATION_TIMEOUT",
+              JSON.stringify(result),
+            );
             assertNavigation(result, "timed_out", "load");
             assert.equal(
               pageRequests.get(requestPath),

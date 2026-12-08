@@ -47,6 +47,13 @@ DOMContentLoaded. Readiness timeouts preserve confirmed commit state and return
 `NAVIGATION_TIMEOUT` with any available observation, without replaying navigation
 or creating another tab. The wait reserves time for that observation.
 
+Final snapshot reads also finish before the operation's cancellation deadline.
+A stalled observation returns its own error while retaining the completed
+action and navigation/post-click wait result. It cannot overwrite a structured
+readiness timeout with a generic operation timeout. Explicit caller cancellation
+still revokes the connection. A worker-protocol regression exercises the full
+execution path with a committed navigation and a stalled final snapshot.
+
 These changes address two confirmed defects in the previous implementation:
 navigation readiness depended exclusively on receiving the expected lifecycle
 notification, and the parent runner's 60-second cap discarded the controller's
