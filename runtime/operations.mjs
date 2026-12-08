@@ -261,22 +261,28 @@ async function waitForCondition(
   const session = await cdp.fixedSession();
   if (Number.isFinite(deadline)) {
     const source = cdp;
+    const timeoutMessage = "The post-click condition exceeded its deadline.";
     cdp = {
       ...source,
-      call(method, params, sessionId, options = {}) {
+      async call(method, params, sessionId, options = {}) {
         const remaining = deadline - performance.now();
-        if (remaining <= 0)
-          fail(
-            "WAIT_TIMEOUT",
-            "The post-click condition exceeded its deadline.",
-          );
-        return source.call(method, params, sessionId, {
-          ...options,
-          timeoutMs: Math.max(
-            1,
-            Math.min(options.timeoutMs ?? 10_000, Math.ceil(remaining)),
-          ),
-        });
+        if (remaining <= 0) fail("WAIT_TIMEOUT", timeoutMessage);
+        const waitTimeoutMs = Math.ceil(remaining);
+        const commandTimeoutMs = options.timeoutMs ?? 10_000;
+        try {
+          return await source.call(method, params, sessionId, {
+            ...options,
+            timeoutMs: Math.max(1, Math.min(commandTimeoutMs, waitTimeoutMs)),
+          });
+        } catch (error) {
+          // A wait-limited CDP timer can fire just before the monotonic deadline.
+          if (
+            error.code === "OPERATION_TIMEOUT" &&
+            waitTimeoutMs <= commandTimeoutMs
+          )
+            fail("WAIT_TIMEOUT", timeoutMessage);
+          throw error;
+        }
       },
     };
   }
@@ -334,11 +340,7 @@ async function waitForCondition(
       }
     } catch (error) {
       control.assert();
-      if (
-        (error.code === "WAIT_TIMEOUT" || error.code === "OPERATION_TIMEOUT") &&
-        performance.now() >= deadline
-      )
-        return false;
+      if (error.code === "WAIT_TIMEOUT") return false;
       // Navigation can replace an execution context between two read calls.
       // Retry only the observation; never replay the click or ignore ambiguity.
       if (

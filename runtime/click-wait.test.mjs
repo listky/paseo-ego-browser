@@ -134,22 +134,19 @@ test("post-click wait reserves observation time within the overall deadline", as
   assert.equal(control.revoked, false);
 });
 
-test("a stalled condition query uses the remaining wait budget and preserves the click", async () => {
+test("a condition query timer firing a fraction before the wait deadline preserves the click", async (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
   const fixture = harness({ appearsAfter: Infinity });
   const call = fixture.cdp.call;
-  const pollTimeouts = [];
   fixture.cdp.call = async (method, params, session, options) => {
     if (
       method === "Runtime.evaluate" &&
       params.expression.includes('"#repositories"') &&
       !params.expression.startsWith("(() => { document.querySelectorAll(")
     ) {
-      pollTimeouts.push(options?.timeoutMs);
-      assert.ok(options?.timeoutMs > 0 && options.timeoutMs <= 240);
-      // Model a CDP request whose response never arrives before its own timer.
-      await new Promise((resolve) =>
-        setTimeout(resolve, options.timeoutMs + 10),
-      );
+      assert.equal(options.timeoutMs, 240);
+      now = 1239.75;
       throw Object.assign(new Error("Browser command timed out"), {
         code: "OPERATION_TIMEOUT",
       });
@@ -164,11 +161,31 @@ test("a stalled condition query uses the remaining wait budget and preserves the
     control,
   );
   assert.equal(wait.status, "timed_out");
-  assert.ok(wait.timeoutMs >= 0 && wait.timeoutMs <= 240);
-  assert.equal(pollTimeouts.length, 1);
+  assert.equal(wait.timeoutMs, 240);
   assert.equal(fixture.clicks(), 1);
   assert.equal(control.actionState, "completed");
   assert.equal(control.revoked, false);
+});
+
+test("a shorter CDP command timeout retains its own error", async () => {
+  const fixture = harness({
+    onPoll: () => {
+      throw Object.assign(new Error("Browser command timed out"), {
+        code: "OPERATION_TIMEOUT",
+      });
+    },
+  });
+  const control = new Control();
+  await assert.rejects(
+    performElementAction(
+      fixture.cdp,
+      { ...fixture.operation, waitTimeoutMs: 15_000 },
+      control,
+    ),
+    { code: "OPERATION_TIMEOUT" },
+  );
+  assert.equal(fixture.clicks(), 1);
+  assert.equal(control.actionState, "completed");
 });
 
 test("post-click condition can observe the new document", async () => {
